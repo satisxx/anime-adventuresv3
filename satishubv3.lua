@@ -286,7 +286,7 @@ end
 
 -- ===== Auto execute on teleport / server change =====
 -- Unique marker used to detect whether the saved satishub.lua is this updated version.
-local SCRIPT_BUILD = "SatisHub-V3.9.10-Misc-QueueFix"
+local SCRIPT_BUILD = "SatisHub-V3.9.12-Theme-Outlines"
 -- Option A: put your raw script URL here (GitHub raw, pastebin raw, etc.)
    local SCRIPT_URL = "https://raw.githubusercontent.com/satisxx/anime-adventuresv3/main/satishubv3.lua"
 -- Option B (if URL is empty): save this script in your executor's workspace folder.
@@ -665,6 +665,8 @@ local function findTheme(id)
 end
 local currentPalette = findTheme(state.themePreset)
 local currentTheme = currentPalette.base
+-- Inactive outlines also use the selected palette, rather than a fixed violet/grey.
+OFF_STROKE = currentPalette.accent:Lerp(currentPalette.control, 0.66)
 
 -- Minimized icon uses a text-only S to avoid extra image decoding.
 
@@ -694,44 +696,54 @@ local function b64decode(data)
 	return table.concat(out)
 end
 
--- Only the Demon Event emblem remains embedded; unused JPEG banners were removed.
--- Original katana-and-red-sun emblem for the Demon Event tab.
-local makeDemonThumbnail
+-- Lightweight raster PNG icons (not SVG, particles, or per-frame effects).
+-- Image assets are written once; when executor custom assets are unavailable, labels remain visible.
+local makeEventThumbnail, getMiniPhotoAsset
 do
-local DEMON_EVENT_IMAGE_B64 = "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"
-local function loadDemonEventImage()
-    local getAsset = getcustomasset or getsynasset
-    if type(getAsset) ~= "function" or type(writefile) ~= "function" then return nil end
-    local ok, asset = pcall(function()
-        writefile("satishub_demon_event.png", b64decode(DEMON_EVENT_IMAGE_B64))
-        return getAsset("satishub_demon_event.png")
-    end)
-    if ok then return asset end
-    return nil
-end
-local demonEventAsset = loadDemonEventImage()
-makeDemonThumbnail = function(parentObj, position, size)
-    local picture = Instance.new("ImageLabel")
-    picture.Name = "DemonEventImage"
-    picture.Position = position
-    picture.Size = UDim2.fromOffset(size, size)
-    picture.BackgroundTransparency = 1
-    picture.ScaleType = Enum.ScaleType.Fit
-    picture.Image = demonEventAsset or ""
-    picture.Parent = parentObj
-    if not demonEventAsset then
-        local fallback = Instance.new("TextLabel")
-        fallback.Size = UDim2.fromScale(1,1)
-        fallback.BackgroundTransparency = 1
-        fallback.Text = "D"
-        fallback.Font = Enum.Font.GothamBold
-        fallback.TextColor3 = Color3.fromRGB(235,105,125)
-        fallback.TextSize = math.floor(size * .72)
-        fallback.Parent = picture
+    local images = {
+        demon = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAACoklEQVR42u2ZP2tUQRTF76xvLaIETYIQsLGxVtgVtRIsBRujrWkiqE3wEwh+gLQaUNMK1oqdhTEQOwu1SbAwBgujhX9gzb6fzZ14GDZZQWTmwQ48Zt7becuZs+eeuXfWbNRGbdSKa0ALaDUVfNCx3jeB9X0+vgU8HLSoYsHL+C5/2n3ggC8ulAo+sn4YeOTAe8A2sAlMFCsloPJ+GlhNwG8D3fQXKpH5LvDRwf/yC2Be55XK/BVgywFH1gEe67xSwV+SYO37VQNrHg/lBa7IpuPMR9ZrGZ8uUjpxd3VXWRfZMED3VWngQ5QEsLIL+EbofjEBHRexXrLu297PJ+BrD9wtoFOk3wvzM7JJ1X71/NlMqbpPHSfa5KCgbTfJcWK/2ETHif1LndcUx+l7/wk4EhfQJMepge/AqaY5ji5ktomOE+3ydhMdJzK/lJ35QUcdf+k4r4CxrGVhUnTvuMcQx+kDn4FjWYNW9H09OerYPyTHqYEzWXN7Yfo88M0BPgWm/PnlPRxnrgTdR/avOasR3DJwAfgqHq+Os1CMXcoizkoBrq3epTBpF5MmSLB2gXfuMOr1MU14XUxhEgEA40k8LCU2GYP2PXCiiILcrTKy/twD96AfuqpcVPd3islxJClbEKCrwJOknlUJ9YB7fhibddOKzM8K0J8+vurBvCkLeyvjN55S5IkB0XnHU1+1zgfy+TTwwuVVATeBD8DRbDKSoJ30pKwv+l6RfKaS3Ghc3p/U78mVrFXAs8Tne8DJZE8Y+DdQTvARwIRL5gtww7VeeyoR1B7TQM0FvmVmFkLAAfwwszUzO2RmF81szOdthBAwM+KLIQT82c599sJEdtsNcaC5ImvYIVKaAs4Bx7Nq+1+LlyYwH/b4JVpmRgihtlH7f+03jJU3WkohSooAAAAASUVORK5CYII=",
+        event = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAEdElEQVR42u2az4scVRDHv697TIy7ye7OKoKoGFBQ8RKNhxwEs6KHPfgvGAVBL6K3gEICehP/gOSg2fUgePQUUdRcAomshKiHBFFQlCAxCcpms5Pd+Xip1vL5eqZ7unslkoLH657urle/X1W9kW5wCF0hBv6BO4SAbsLWauBWSTvsdi2EcO2GkAjQs/kgcMnGQf+sTeh1yMttkubcdSeQ1XHK2DHHwKYkbGw2CQCNGQBCCIGakSREQ3XWArJWGAAyQzgNZDU0gaShDSoSX6w1H0IYVmEiqyCNIbBL0klJS6aFrAIT2w1/Ztdjnd/WeknSWWBPVSZG2jzQB77mbzhqz/MUE8VvwG5gv43do2zbRa4X3TqrwF6jIZuUgQyYApYN6VXPRF2HKzObiPhrNq8A900QPNLRADgaMbFszGUlmshMS3mZBO2dDHgtIv40MNuGgApN5BETmFn1R0nImWEYwUAOHHN4TwNzXjutJGaOifeBs+bY/5KQEdVL/J4XOGIztetlwzvbKvEJaWbAdGqRBIGzNvKIwZBw+lK8nafLkSQfAd4GTgG/AReBb4F3gWdi522yCzfSROoeOASsMxo+APoxE42iTUOGclu8cPANR+xl00IB152jzv9nRMc2b5IHWLP5U+BZ4A6LVPvMhHAa+qQIo63n8yUjlGxADwEDJ903RuBeNAYG9u6BlPP7qJUYoTVGbX7HmcjnbvGei1w5sM2evWXvDoEvm2ohRCnsDkmvWCmIPS/mpRDCD5YxDk0SuaRTkvYYvkVJH0vKQwgbKY1Jul3SOUmzklYlPRxC+LHA64Szr6TgOhNCuFzQHMfifuSEHp6OkzhgzkpGbJ4fk7QVZnfC4V1I4O27lCWGp7zZNXUgX6wMJW1U/G5QIaXPqzQiYhWtSXq9xIS+KwRp5hYkXZX0q5nDLkkPACtG1GZJmj0l6UH7eV3SL64AKuC6pOOSdrr1h4b3YuL9RiF0yRwS4Jj9ti2xSW236+ecE58Hbml1L6gRRgsGFoygAbAJLMbpsru/F7jg/OxwWbvFpdrxCF1sZB+6TWodeBO42723E3ge+NmYBPgemGmdqAmrtr6lBz5d+N2izWfAT1EkuQTs3bLMs2JJ2AeOMx7OAY+X7cBbQnCiDvB2/gJwEvjDET2wlPowMFNSO0y0I4e6xLvdMvi2eeL+Hkn326cXJJ0PIWzGeMbh7aJp+yrwXlkBMirhSj1zJvgX3i6iTapvs1SnKzHiHd+VADgyThATlY6Jvs03HXQlVlvtO7kOw8uJvs1M0wWiWjruOx3x/dgmXYg7gSt1+zbG+JyN6ZpMFILa3yjcOsSPmXrPjCPe7c5PuBOaj8Z1IhLNswOtbHSOiUeBuypIPs6RAE5U+M73nZ6sap5jj5iKFncI4Svfcq94PlDE8o0K6+C++yLeKxqdkbk+/SSnNLU2TJN6Vmx6rTBQMFHX+qwIkZtVUROVz9S6PKXsuXJxqstF2oZC2iuSFuz6Sitl4P8Ruv6zR+YaAcOb4k7An7cWfMX7dceGAAAAAElFTkSuQmCC",
+        halloween = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAFH0lEQVR42u2Ze4jVRRTHv3PvdXN9JFuYJpklEhZR+FglgyyErIggCiF7USARRUSEf/Uk+qdI6CFBREH/9DAwiLBMAjMKlQwp1wdo5iOydDEfrLt77/30h9+fHH7dm/u4uy5xB4Y7v5kzM+fMOXPO98yVmqVZmqVZ/rcFKADFJuPnUJArgQ+Bpf4ujnSGE1AErgXeA7o4Xb4Y8QKY+QSMBfaZ8SrQC/wNTM7oGrlvoVELpZQ4/ZNOSuqQVHFNks6XtNikxREpQG69LWaUIMhdHquOZNs/z79L+HepAtOBEjCqUaZUGizjkooppXI4aQHfSeqW1ClphzWyRtJB02bzS5KqKaUBayUNgvliSqkSvMtsSQsk3SCpTdL1kk5ZiLKkvZJ6JG2W9K2kzSml42F+1fdoeLyN2xcBy4Ct9L/sB14AZsYAOOQRNrQfBg4Ehio5Bo8Cna5HcmO9oX0KeAmYMKSxImMeuAD4Msd4xtARa2QhMBFoC3U+cCfwYxCiHNbZCbSHuzEkzLcBm7xhOZxgxcy392GtNmCz5/bkNNMZhCg20uYLwIU55ruAFcGMlpg+c6UpVwvAKNNMt4mdBF4H9gRX2wnMa9idCKf/dVD9UeBq4BH3fWyalj6slwnxqOeuMvzYFDRxyA4iDUqITI3A40HlJ4B5Xny/v18Blp9N9WG924DXgF+87gxggr8z0/xkULA8qH4c8JfVC/CEx2/29w/ARmvmsnqnFqJ1CdhmLX7kdV82TTvQHTzawO9DOK37gmo7gBafzIve/FA4tVX1NgzrPRbWO+zfb8L4++E+vNsIAT4LGz4VxteEC10OHmVRftNwjyaa6V7TZyf9p00oWQtZ/0Ggtd8wPJhPK7Aj2P9s948BtteJsAcCM1nELlprn9aZ0wVcZdpxwN4a/YV+gbmUEpZ+kruOSdob+i+V1CVpiaSTxlVkeN90ye2KNfKmpJUBelclvSppjqTJkjpSSieA3ZKmSRotaYrzizRQNBoBVoYazyBPSWsyUFcnycnaFUnra2j7sJs9NfbJ79/vhKZX0nG3xwRtFILw4x28RttUivXsNYy32DxL4WSz+DBa0sVh/2P9FsDqLxju7nJ3q6Tr3C4bJpcktaaUulNKpwyJK/VgsbVQTSn1pJS6nBu0eb3jFnyapCuC2e78r0yu0Afh1oW++83IMUnbLVQ7sBx4xoLX1IIv9SjT3Gs3PM/M9kjaY8GXWhtI2ijphA+Tfgcy/062N8gC2a3uf8t9zxpJnhnLPXAVojDAJY7eOCb0Aj/ZDCfZzWZu9PZBAbsQC1YGn/+r3ejiEPIXut0NPAfMzG8KTAUeAn4z7dMBS60wzeoQxLb4nhQGnD8HFDkuIEaADT7J3dbOJODBXFKzHVjnuikHnd/2+j8bjs81NsrAYhWY1RBEGqLoXEPdzJS2GgcBvGGaWcA7BnnUwPqrgVtMe4f79wFrc/nBskbnBMUAtjpzjFWshTkRMvtd9EbgJs8bG8bHALs8t5pLkJYNVVZWCkL8Hpjvdnub8+RrgPE15rcAlwN3A5/XSCt7h4z5GpqY4sfbWqVsT7IBWB/qfmdgtR4B1gHzh5T5Oi8Ti4APfBHjC1xfy1rggfwBDdtTYvieCTwJfJUTpCcHm7HneR5YkPd25+JNtFjD398DfB+CVWbfHQ56LfUOYlifFmuYVUHSGRwETJU0wyR/SNoVniJLkqiHYs/1S/XZ0GhD/+BIQ3zZU8D0DMvjbbM0S//KP7NV28rylHPMAAAAAElFTkSuQmCC",
+        mini = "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",
+    }
+    local assets = {}
+    local function getImageAsset(kind)
+        if assets[kind] ~= nil then return assets[kind] or nil end
+        assets[kind] = false
+        local ok, result = pcall(function()
+            local assetFn = getcustomasset or getsynasset
+            if type(writefile) ~= "function" or type(assetFn) ~= "function" then return nil end
+            local name = "satishub_v311_" .. kind .. (kind == "mini" and ".jpg" or ".png")
+            writefile(name, b64decode(images[kind]))
+            return assetFn(name)
+        end)
+        if ok and result then assets[kind] = result end
+        return assets[kind] or nil
     end
-    return picture
+    getMiniPhotoAsset = function() return getImageAsset("mini") end
+    makeEventThumbnail = function(parentObj, kind, position, size)
+        local icon = Instance.new("ImageLabel")
+        icon.Name = "SatisEventIcon_" .. kind
+        icon.Size = UDim2.fromOffset(size, size)
+        icon.Position = position
+        icon.BackgroundTransparency = 1
+        icon.ScaleType = Enum.ScaleType.Fit
+        icon.Image = getImageAsset(kind) or ""
+        icon.Parent = parentObj
+        if icon.Image == "" then
+            local fallback = Instance.new("TextLabel")
+            fallback.Size = UDim2.fromScale(1,1)
+            fallback.BackgroundTransparency = 1
+            fallback.Font = Enum.Font.GothamBold
+            fallback.Text = ({demon="/",event="*",halloween="O"})[kind] or "*"
+            fallback.TextColor3 = Color3.new(1,1,1)
+            fallback.TextSize = 17
+            fallback.Parent = icon
+        end
+        return icon
+    end
 end
-end
+
 
 -- Stop a mini-game left running by a previous execution of the script.
 if env.SatisHubGameCleanup then
@@ -761,7 +773,7 @@ blackGui.Parent = parent
 
 local black = Instance.new("Frame")
 black.Size = UDim2.fromScale(1, 1)
-black.BackgroundColor3 = Color3.new(0, 0, 0)
+black.BackgroundColor3 = currentPalette.base
 black.BorderSizePixel = 0
 black.Visible = false
 black.Parent = blackGui
@@ -792,8 +804,8 @@ local function initFarmingDashboard()
     local panel = Instance.new("Frame")
     panel.AnchorPoint = Vector2.new(0.5, 0.5)
     panel.Position = UDim2.fromScale(0.5, 0.5)
-    panel.Size = UDim2.fromOffset(340, 295)
-    panel.BackgroundColor3 = Color3.fromRGB(18, 5, 33)
+    panel.Size = UDim2.fromOffset(346, 251)
+    panel.BackgroundColor3 = currentPalette.base
     panel.BorderSizePixel = 0
     panel.Parent = statsGui
     Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 14)
@@ -806,7 +818,7 @@ local function initFarmingDashboard()
     closeStats.Font = Enum.Font.GothamBold
     closeStats.TextSize = 14
     closeStats.TextColor3 = Color3.fromRGB(255, 255, 255)
-    closeStats.BackgroundColor3 = Color3.fromRGB(84, 29, 121)
+    closeStats.BackgroundColor3 = currentPalette.control
     closeStats.BorderSizePixel = 0
     closeStats.ZIndex = 12
     closeStats.Parent = panel
@@ -815,7 +827,7 @@ local function initFarmingDashboard()
         if disableFromStats then disableFromStats() end
     end)
     local outline = Instance.new("UIStroke", panel)
-    outline.Color = Color3.fromRGB(181, 63, 255)
+    outline.Color = currentPalette.accent
     outline.Thickness = 2
     local layout = Instance.new("UIListLayout", panel)
     layout.Padding = UDim.new(0, 9)
@@ -838,13 +850,21 @@ local function initFarmingDashboard()
         line.Parent = panel
         return line
     end
-    label("SATISHUB  |  FARMING STATS", 1, 19, Color3.fromRGB(220, 152, 255))
+    local fpsTitle = label("SATISHUB   •   FPS BOOST", 1, 18, currentPalette.accent)
     local uptime = label("Farming time: 00:00:00", 2)
     local games = label("Games: 0   |   Wins: 0   |   Losses: 0", 3)
     local rewards = label("Gold: 0   |   Gems: 0", 4)
     local experience = label("XP: 0", 5)
-    label("FPS Boost active - 3D rendering disabled", 6, 11, Color3.fromRGB(165, 165, 180))
-    label("Use your minimize key to open SatisHub", 7, 11, Color3.fromRGB(165, 165, 180))
+    local fpsHint = label("", 6, 11, currentPalette.muted)
+    fpsHint.Visible = false
+    local function updateTheme()
+        panel.BackgroundColor3 = currentPalette.base
+        closeStats.BackgroundColor3 = currentPalette.control
+        outline.Color = currentPalette.accent
+        fpsTitle.TextColor3 = currentPalette.accent
+        fpsHint.TextColor3 = currentPalette.muted
+        black.BackgroundColor3 = currentPalette.base
+    end
 
     local function elapsed()
         return math.max(0, math.floor(os.clock() - started))
@@ -943,9 +963,9 @@ local function initFarmingDashboard()
             saveSettings()
         end
     end
-    return applyBoost
+    return applyBoost, updateTheme
 end
-local setFpsBoost = initFarmingDashboard()
+local setFpsBoost, updateFpsBoostTheme = initFarmingDashboard()
 
 -- Main GUI container
 local gui = Instance.new("ScreenGui")
@@ -963,7 +983,7 @@ local rgbGradients = {} -- every RGB border registers here and is rotated by one
 
 local function addRgbStroke(inst, thickness)
 	local stroke = Instance.new("UIStroke")
-	stroke.Color = WHITE
+	stroke.Color = currentPalette.accent
 	stroke.Thickness = math.min(thickness or 1, 1)
 	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	stroke.Parent = inst
@@ -1245,12 +1265,12 @@ local function makeToggle(parentObj, name, order, onChange, initial)
     local nameLabel = Instance.new("TextLabel")
     nameLabel.Name = "OptionName"
     nameLabel.BackgroundTransparency = 1
-    nameLabel.Position = UDim2.new(0, 14, 0, 0)
-    nameLabel.Size = UDim2.new(1, -82, 1, 0)
+    nameLabel.Position = UDim2.new(0, 9, 0, 0)
+    nameLabel.Size = UDim2.new(1, -78, 1, 0)
     nameLabel.Font = Enum.Font.GothamMedium
     nameLabel.TextSize = 13
     nameLabel.TextColor3 = currentPalette.text
-    nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+    nameLabel.TextXAlignment = Enum.TextXAlignment.Center
     nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
     nameLabel.Text = name
     nameLabel.Parent = b
@@ -1377,7 +1397,7 @@ end
 
 -- Header (title + minimize)
 header = Instance.new("Frame")
-header.Size = UDim2.new(1, 0, 0, 92)
+header.Size = UDim2.new(1, 0, 0, 76)
 header.BackgroundColor3 = Color3.fromRGB(16, 6, 32)
 header.BorderSizePixel = 0
 header.LayoutOrder = 1
@@ -1406,7 +1426,26 @@ do
     sub.Parent = header
 end
 
--- Clean typography only: no brand picture or decorative logo.
+-- Restrained theme/status label in the previously empty header space.
+local topStatus = Instance.new("TextLabel")
+topStatus.Name = "SatisHeaderTheme"
+topStatus.Position = UDim2.new(1, -290, 0, 12)
+topStatus.Size = UDim2.fromOffset(178, 19)
+topStatus.BackgroundTransparency = 1
+topStatus.Font = Enum.Font.GothamBold
+topStatus.TextSize = 11
+topStatus.TextXAlignment = Enum.TextXAlignment.Right
+topStatus.TextColor3 = currentPalette.accent
+topStatus.Text = "●  ONLINE   /   " .. string.upper(currentPalette.id)
+topStatus.Parent = header
+local topAccentLine = Instance.new("Frame")
+topAccentLine.Name = "SatisHeaderAccent"
+topAccentLine.Size = UDim2.new(1, -20, 0, 2)
+topAccentLine.Position = UDim2.new(0, 10, 1, -2)
+topAccentLine.BorderSizePixel = 0
+topAccentLine.BackgroundColor3 = currentPalette.accent
+topAccentLine.Parent = header
+
 
 -- RGB title
 local titleGrad = Instance.new("UIGradient")
@@ -1440,7 +1479,7 @@ end
 local animeCloseBtn = Instance.new("TextButton")
 animeCloseBtn.Size = UDim2.fromOffset(29, 29)
 animeCloseBtn.Position = UDim2.new(1, -39, 0, 20)
-animeCloseBtn.BackgroundColor3 = Color3.fromRGB(47, 17, 69)
+animeCloseBtn.BackgroundColor3 = currentPalette.control
 animeCloseBtn.Text = "X"
 animeCloseBtn.TextSize = 17
 animeCloseBtn.TextColor3 = WHITE
@@ -1451,7 +1490,7 @@ animeCloseBtn.Parent = header
 corner(animeCloseBtn, 11)
 do
     local outline = Instance.new("UIStroke")
-    outline.Color = Color3.fromRGB(140, 59, 197)
+    outline.Color = currentPalette.accent
     outline.Thickness = 1
     outline.Parent = animeCloseBtn
 end
@@ -1473,16 +1512,24 @@ addRgbStroke(miniIcon, 3)
 local miniFallback = Instance.new("TextLabel")
 miniFallback.Size = UDim2.fromScale(1, 1)
 miniFallback.BackgroundTransparency = 1
-miniFallback.Text = "S"
+miniFallback.Text = ""
 miniFallback.TextColor3 = WHITE
 miniFallback.Font = Enum.Font.GothamBold
 miniFallback.TextSize = 26
 miniFallback.Parent = miniIcon
 
-local iconAsset = nil -- plain S on minimized icon; no picture or file write needed
+local iconAsset = getMiniPhotoAsset() -- reuses the supplied script's hooded photo asset
 if iconAsset then
-	miniIcon.Image = iconAsset
-	miniFallback.Visible = false
+    miniIcon.Image = iconAsset
+    miniFallback.Visible = false
+else
+    task.spawn(function()
+        local ok, picture = pcall(function()
+            return Players:GetUserThumbnailAsync(Players.LocalPlayer.UserId,
+                Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+        end)
+        if ok and picture and miniIcon.Parent then miniIcon.Image = picture end
+    end)
 end
 
 -- V3.1: animated open/close. Guard against repeated hotkey presses.
@@ -1599,7 +1646,7 @@ do
     version.Size = UDim2.fromOffset(82, 30)
     version.Position = UDim2.new(1, -93, 0, 15)
     version.BackgroundTransparency = 1
-    version.Text = "v3.9.10"
+    version.Text = "v3.9.12"
     version.Font = Enum.Font.GothamBold
     version.TextColor3 = currentPalette.accent
     version.TextSize = 12
@@ -1733,17 +1780,18 @@ local function makeTab(text, order, key)
     underline.BorderSizePixel = 0
     underline.Parent = b
     corner(underline, 2)
-    if key == "demon" then
-        makeDemonThumbnail(b, UDim2.fromOffset(11, 7), 21)
+    if key == "demon" or key == "event" or key == "halloween" then
+        makeEventThumbnail(b, key, UDim2.fromOffset(10, 7), 20)
     end
     local label = Instance.new("TextLabel")
     label.Name = "SidebarLabel"
-    label.Position = UDim2.fromOffset(key == "demon" and 39 or 14, 0)
-    label.Size = UDim2.new(1, key == "demon" and -42 or -19, 1, 0)
+    local hasIcon = (key == "demon" or key == "event" or key == "halloween")
+    label.Position = UDim2.fromOffset(hasIcon and 28 or 0, 0)
+    label.Size = UDim2.new(1, hasIcon and -32 or 0, 1, 0)
     label.BackgroundTransparency = 1
     label.Font = Enum.Font.GothamBold
     label.TextSize = 12
-    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.TextXAlignment = Enum.TextXAlignment.Center
     label.TextYAlignment = Enum.TextYAlignment.Center
     label.TextTruncate = Enum.TextTruncate.AtEnd
     label.TextColor3 = currentPalette.muted
@@ -1756,10 +1804,11 @@ end
 makeTab("Main", 1, "main")
 makeTab("Summer Event", 2, "event")
 makeTab("Demon Event", 3, "demon")
-makeTab("Player", 4, "player")
-makeTab("Settings", 5, "settings")
-makeTab("Misc", 6, "misc")
-makeTab("About", 7, "about")
+makeTab("Halloween Event", 4, "halloween")
+makeTab("Player", 5, "player")
+makeTab("Settings", 6, "settings")
+makeTab("Misc", 7, "misc")
+makeTab("About", 8, "about")
 
 refreshTabs = function()
     for key, info in pairs(tabInfo) do
@@ -1784,6 +1833,10 @@ eventPage.Visible = false
 -- Dedicated Demon Event tab, preserving the existing Summer Event feature.
 local demonPage = makePage(body, 3)
 demonPage.Visible = false
+local halloweenPage = makePage(body, 3)
+halloweenPage.Visible = false
+-- The Halloween tab has no guessed automation; the icon is ready for future event controls.
+-- Halloween event has its own icon/tab; no game remote has been supplied for it.
 
 local setAutoCard, setRandomCard
 local _
@@ -1818,25 +1871,14 @@ do
         dailyChallenge.markCompleted('manual')
         dailyLockButton.Text = "Daily Completed - Locked"
     end)
-    local dailyStatus = makeLabel(mainPage, 'Daily reset (Lisbon 00:00): calculating...', 3.7)
-    dailyStatus.TextWrapped = true
-    dailyStatus.Size = UDim2.new(1, -20, 0, 26)
     task.spawn(function()
         while alive() do
-            local rem = dailyChallenge.remaining()
-            if rem then
-                local h = math.floor(rem / 3600)
-                local m = math.floor(rem / 60) % 60
-                local sec = rem % 60
-                dailyStatus.Text = ('Daily reset (Lisbon): %02d:%02d:%02d | %s'):format(
-                    h, m, sec, dailyChallenge.completed() and 'COMPLETED' or 'AVAILABLE')
-            else
-                dailyStatus.Text = dailyChallenge.completed() and 'Daily: COMPLETED | timer awaiting server' or 'Daily reset (Lisbon): calculating...'
-            end
-            dailyLockButton.Text = dailyChallenge.completed() and 'Daily Completed - Locked' or 'Mark Daily Completed'
-            task.wait(1)
+            dailyLockButton.Text = dailyChallenge.completed() and "Daily Completed - Locked" or "Mark Daily Completed"
+            task.wait(5)
         end
     end)
+
+
 end
 
 -- Auto Select Card and Random Card are mutually exclusive:
@@ -1896,9 +1938,6 @@ _nightButton, nightSetter = makeToggle(demonPage, "Auto Night Stage", 2, functio
     state.autoNightStage = v
     if v and state.autoDayStage and daySetter then daySetter(false) end
 end, state.autoNightStage)
-local nightInfo = makeLabel(demonPage, "Night matchmaking ID (edit if necessary):", 3)
-nightInfo.TextWrapped = true
-nightInfo.Size = UDim2.new(1, -22, 0, 27)
 local nightIdBox = makeTextBox(demonPage, "swordsmith_night", state.nightMatchmakingId)
 nightIdBox.Size = UDim2.new(1, -22, 0, 29)
 nightIdBox.LayoutOrder = 4
@@ -1909,9 +1948,6 @@ nightIdBox.FocusLost:Connect(function()
     nightIdBox.Text = value
     saveSettings()
 end)
-local nightNote = makeLabel(demonPage, "Day ID supplied; Night ID not verified.", 5)
-nightNote.TextWrapped = true
-nightNote.Size = UDim2.new(1, -22, 0, 28)
 end
 
 makeToggle(mainPage, "Random Place Units", 9, function(v)
@@ -1945,6 +1981,7 @@ local placeStatus = makeLabel(mainPage, "Auto Place: scanning unit IDs...", 12)
 placeStatus.TextSize = 11
 placeStatus.TextWrapped = true
 placeStatus.Size = UDim2.new(1, -20, 0, 34)
+placeStatus.Visible = false -- remove the extra text beneath the option; keep status updates internally
 
 makeToggle(mainPage, "Auto Upgrade Units", 14, function(v)
 	state.autoUpgrade = v
@@ -3086,76 +3123,9 @@ if not (fromQueue and state.fpsBoost == true) then
     pcall(function() RunService:Set3dRenderingEnabled(true) end)
 end
 
-makeLabel(settingsPage, "GUI color (background)", 1)
+-- Preset themes remain available in About; manual hex colors and old swatches removed.
 
-local swatchRow = Instance.new("Frame")
-swatchRow.Size = UDim2.new(1, -20, 0, 26)
-swatchRow.BackgroundTransparency = 1
-swatchRow.LayoutOrder = 2
-swatchRow.Parent = settingsPage
 
-local swatchLayout = Instance.new("UIListLayout")
-swatchLayout.FillDirection = Enum.FillDirection.Horizontal
-swatchLayout.Padding = UDim.new(0, 6)
-swatchLayout.Parent = swatchRow
-
-local presets = {
-	Color3.fromRGB(8, 8, 8), -- black (default)
-	Color3.fromRGB(28, 28, 34), -- graphite
-	Color3.fromRGB(10, 40, 100), -- ocean
-	Color3.fromRGB(45, 20, 95), -- violet
-	Color3.fromRGB(100, 20, 40), -- crimson
-	Color3.fromRGB(10, 80, 65), -- emerald
-}
-
-for _, c in ipairs(presets) do
-	local s = Instance.new("TextButton")
-	s.Size = UDim2.fromOffset(26, 26)
-	s.BackgroundColor3 = c
-	s.Text = ""
-	s.BorderSizePixel = 0
-	s.Parent = swatchRow
-	corner(s, 6)
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = Color3.fromRGB(120, 120, 130)
-	stroke.Thickness = 1
-	stroke.Parent = s
-	s.MouseButton1Click:Connect(function()
-        currentPalette = findTheme(state.themePreset)
-        currentPalette = {id="Custom", base=c, sidebar=currentPalette.sidebar, panel=currentPalette.panel,
-            control=currentPalette.control, accent=currentPalette.accent, muted=currentPalette.muted, text=currentPalette.text}
-        state.themePreset = "Custom"
-        state.themeColor = c:ToHex()
-        if refreshFullTheme then refreshFullTheme() else applyTheme(c) end
-        saveSettings()
-	end)
-end
-
-makeLabel(settingsPage, "Custom hex (e.g. #1e1e2e)", 3)
-
-local caixaHex = makeTextBox(settingsPage, "#RRGGBB", "")
-caixaHex.Size = UDim2.new(1, -20, 0, 28)
-caixaHex.LayoutOrder = 4
-
-caixaHex.FocusLost:Connect(function()
-	local txt = caixaHex.Text:gsub("%s+", "")
-	if txt == "" then
-		return
-	end
-	local ok, c = pcall(Color3.fromHex, txt)
-	if ok and c then
-        currentPalette = findTheme(state.themePreset)
-        currentPalette = {id="Custom", base=c, sidebar=currentPalette.sidebar, panel=currentPalette.panel,
-            control=currentPalette.control, accent=currentPalette.accent, muted=currentPalette.muted, text=currentPalette.text}
-        state.themePreset = "Custom"
-        state.themeColor = c:ToHex()
-        if refreshFullTheme then refreshFullTheme() else applyTheme(c) end
-        saveSettings()
-	else
-		caixaHex.Text = ""
-		caixaHex.PlaceholderText = "Invalid hex"
-	end
-end)
 
 makeToggle(settingsPage, "Transparent Background", 5, function(v)
 	state.transparent = v
@@ -3172,7 +3142,6 @@ end, state.autoExecTeleport)
 autoExecReady = true
 
 -- Display the new settings first so they are easy to find.
-makeLabel(settingsPage, "BUILD: V3.7 Anime Purple | Anti-AFK", 8)
 
 makeToggle(settingsPage, "Anti-AFK", 8.5, function(v)
     state.antiAfk = v
@@ -3188,10 +3157,8 @@ makeToggle(settingsPage, "Incognito Mode", 10, function(v)
     refreshIncognito()
 end, state.incognitoMode)
 
-makeToggle(settingsPage, "RGB Effects", 11, function(v)
-    state.rgbEnabled = v
-    refreshRgb()
-end, state.rgbEnabled)
+state.rgbEnabled = false
+refreshRgb()
 
 -- ===== Configurable minimize / restore keybind =====
 -- Runs in its own scope to avoid adding locals to the main chunk.
@@ -3235,18 +3202,10 @@ end
 -- Misc: optional ten-at-a-time special banner spins. GEMS ARE SPENT.
 local miscPage = makePage(body, 6)
 miscPage.Visible = false
-makeToggle(miscPage, "Auto Spin Special Banner x10", 1, function(v)
+makeToggle(miscPage, "Auto Spin Special Banner x10 (gems)", 1, function(v)
     state.autoSpinSpecialBanner10 = v
 end, state.autoSpinSpecialBanner10)
-do
-    local warning = makeLabel(miscPage, "EventClover | gems10 - this uses your gems.", 2)
-    warning.Size = UDim2.new(1, -22, 0, 29)
-    warning.TextWrapped = true
-    warning.TextColor3 = currentPalette.muted
-    local explanation = makeLabel(miscPage, "One request at a time; 30s between attempts.", 3)
-    explanation.Size = UDim2.new(1, -22, 0, 28)
-    explanation.TextWrapped = true
-end
+
 
 -- ABOUT page
 local aboutPage = makePage(body, 7)
@@ -3268,7 +3227,7 @@ local function makeText(parentObj, text, order, size, color, bold)
 	return l
 end
 
-makeText(aboutPage, "SatisHub V3.9.10  |  Clean Edition", 1, 16, WHITE, true)
+makeText(aboutPage, "SatisHub V3.9.12  |  Clean Edition", 1, 16, WHITE, true)
 makeText(aboutPage, "Discord: satis1x", 2, 14, Color3.fromRGB(210, 210, 220), true)
 
 local copyBtn = makeButton(aboutPage, "Copy Discord", 3)
@@ -3281,14 +3240,13 @@ copyBtn.MouseButton1Click:Connect(function()
 	end)
 end)
 
-makeText(aboutPage, "If someone charged you for this script, you got scammed.", 4, 13, ERROR_COLOR, true)
-makeText(aboutPage, autoExecStatus, 5, 11, Color3.fromRGB(170, 175, 190), false)
 local refreshFullTheme -- assigned after the main shell is built
 local presetItems = {}
+local presetFrame -- referenced by the theme repaint function below
 do
-local themesTitle = makeText(aboutPage, "Preset themes  -  click to apply", 6, 14, WHITE, true)
-themesTitle.TextXAlignment = Enum.TextXAlignment.Left
-local presetFrame = Instance.new("Frame")
+local themesTitle = makeText(aboutPage, "Choose a theme", 6, 14, WHITE, true)
+themesTitle.TextXAlignment = Enum.TextXAlignment.Center
+presetFrame = Instance.new("Frame")
 presetFrame.Name = "PresetThemeGrid"
 presetFrame.Size = UDim2.new(1, -22, 0, 127)
 presetFrame.BackgroundTransparency = 1
@@ -3358,7 +3316,7 @@ do
 
     tabsRow.Parent = side
     tabsRow.Position = UDim2.fromOffset(0, 8)
-    tabsRow.Size = UDim2.new(1, 0, 0, 298)
+    tabsRow.Size = UDim2.new(1, 0, 0, 340)
     tabsRow.BackgroundTransparency = 1
     tabsLayout.FillDirection = Enum.FillDirection.Vertical
     tabsLayout.Padding = UDim.new(0, 5)
@@ -3373,7 +3331,7 @@ do
     sideDecoration.Position = UDim2.new(0, 25, 1, -53)
     sideDecoration.Size = UDim2.new(1, -30, 0, 29)
     sideDecoration.BackgroundTransparency = 1
-    sideDecoration.Text = "V3.9.10 / CLEAN"
+    sideDecoration.Text = ""
     sideDecoration.Font = Enum.Font.GothamBold
     sideDecoration.TextSize = 10
     sideDecoration.TextColor3 = Color3.fromRGB(135, 145, 164)
@@ -3395,7 +3353,7 @@ do
     rStroke.Parent = right
 
     local backdrop = Instance.new("Frame")
-    backdrop.Size = UDim2.new(1, 0, 0, 90)
+    backdrop.Size = UDim2.new(1, 0, 0, 60)
     backdrop.BackgroundColor3 = Color3.fromRGB(31, 35, 44)
     backdrop.BorderSizePixel = 0
     backdrop.Parent = right
@@ -3423,7 +3381,7 @@ do
     -- Soft fade under the character, so controls remain legible.
     local fade = Instance.new("Frame")
     fade.Name = "AnimePurpleBannerFade"
-    fade.Position = UDim2.fromOffset(0, 118)
+    fade.Position = UDim2.fromOffset(0, 60)
     fade.Size = UDim2.new(1, 0, 0, 0)
     fade.BackgroundColor3 = Color3.fromRGB(24, 7, 45)
     fade.BorderSizePixel = 0
@@ -3465,8 +3423,8 @@ do
 
     animeUI.scroll = Instance.new("ScrollingFrame")
     animeUI.scroll.Name = "AnimePurplePageScroll"
-    animeUI.scroll.Position = UDim2.fromOffset(10, 87)
-    animeUI.scroll.Size = UDim2.new(1, -22, 1, -99)
+    animeUI.scroll.Position = UDim2.fromOffset(10, 58)
+    animeUI.scroll.Size = UDim2.new(1, -22, 1, -69)
     animeUI.scroll.BackgroundTransparency = 1
     animeUI.scroll.BorderSizePixel = 0
     animeUI.scroll.ScrollBarThickness = 3
@@ -3479,7 +3437,7 @@ do
     pagesLayout.SortOrder = Enum.SortOrder.LayoutOrder
     pagesLayout.Padding = UDim.new(0, 5)
     pagesLayout.Parent = animeUI.scroll
-    for _, p in ipairs({mainPage, eventPage, demonPage, playerPage, settingsPage, miscPage, aboutPage}) do
+    for _, p in ipairs({mainPage, eventPage, demonPage, halloweenPage, playerPage, settingsPage, miscPage, aboutPage}) do
         p.Parent = animeUI.scroll
         p.Size = UDim2.new(1, -4, 0, 0)
         p.BackgroundTransparency = 1
@@ -3489,8 +3447,14 @@ end
 -- Apply all theme swatches consistently, including the sidebar, content and footer.
 refreshFullTheme = function()
     local p = currentPalette
+    OFF_STROKE = p.accent:Lerp(p.control, 0.66)
     applyTheme(p.base)
     header.BackgroundColor3 = p.sidebar
+    topStatus.TextColor3 = p.accent
+    topStatus.Text = "●  ONLINE   /   " .. string.upper(p.id)
+    topAccentLine.BackgroundColor3 = p.accent
+    if updateFpsBoostTheme then updateFpsBoostTheme() end
+    black.BackgroundColor3 = p.base
     userBar.BackgroundColor3 = p.sidebar
     userLabel.TextColor3 = p.text
     local avatarOutline = avatar:FindFirstChildOfClass("UIStroke")
@@ -3525,19 +3489,54 @@ refreshFullTheme = function()
     end
     animeUI.pageTitle.TextColor3 = p.text
     animeUI.pageDesc.TextColor3 = p.muted
+    animeUI.pageDesc.Visible = false
     animeUI.scroll.ScrollBarImageColor3 = p.accent
     for _, info in pairs(tabInfo) do
         info.btn.BackgroundColor3 = p.control
         info.label.TextColor3 = p.muted
         info.underline.BackgroundColor3 = p.accent
     end
+    local mainBorder = frame:FindFirstChild("AnimePurpleOuterGlow")
+    if mainBorder then
+        mainBorder.Color = p.accent
+        mainBorder.Transparency = 0.18
+    end
+    local contentBorder = right and right:FindFirstChildOfClass("UIStroke")
+    if contentBorder then
+        contentBorder.Color = p.accent
+        contentBorder.Transparency = 0.38
+    end
+    animeCloseBtn.BackgroundColor3 = p.control
+    minBtn.BackgroundColor3 = p.control
+    titulo.TextColor3 = p.text
+    titleGrad.Color = ColorSequence.new(p.text, p.accent)
+    miniIcon.BackgroundColor3 = p.panel
+    gameWindow.BackgroundColor3 = p.panel
+    gameHeader.BackgroundColor3 = p.sidebar
     for _, elem in ipairs(gui:GetDescendants()) do
         if elem:IsA("TextButton") and elem:FindFirstChild("OptionName") then
             elem.BackgroundColor3 = p.control
             local nameText = elem:FindFirstChild("OptionName")
             if nameText then nameText.TextColor3 = p.text end
+        elseif elem:IsA("UIStroke") then
+            local owner = elem.Parent
+            if owner and not owner:IsDescendantOf(presetFrame) then
+                if owner.Name == "Knob" then
+                    elem.Color = p.accent
+                elseif owner == frame or owner == gameWindow or owner == animeCloseBtn
+                        or owner == miniIcon or owner == right then
+                    elem.Color = p.accent
+                elseif owner:IsA("TextButton") and owner:FindFirstChild("OptionName") then
+                    -- Toggle outlines are repainted by their own ON/OFF refresher below.
+                else
+                    -- Neutral outline from the selected palette; no persistent violet borders.
+                    elem.Color = p.accent:Lerp(p.control, 0.55)
+                end
+            end
         end
     end
+    -- Keep event/photo icon frames light while selecting a new preset.
+    for _, fn in ipairs(toggleRefreshers) do fn() end
     for _, item in ipairs(presetItems) do
         item.outline.Thickness = item.id == state.themePreset and 2.5 or 1
     end
@@ -3552,6 +3551,7 @@ local function showTab(name)
     if activeTab == name and ((name == "main" and mainPage.Visible) or
         (name == "event" and eventPage.Visible) or
         (name == "demon" and demonPage.Visible) or
+        (name == "halloween" and halloweenPage.Visible) or
         (name == "player" and playerPage.Visible) or
         (name == "settings" and settingsPage.Visible) or
         (name == "misc" and miscPage.Visible) or
@@ -3562,6 +3562,7 @@ local function showTab(name)
     mainPage.Visible = (name == "main")
     eventPage.Visible = (name == "event")
     demonPage.Visible = (name == "demon")
+    halloweenPage.Visible = (name == "halloween")
     playerPage.Visible = (name == "player")
     settingsPage.Visible = (name == "settings")
     miscPage.Visible = (name == "misc")
@@ -3572,6 +3573,7 @@ local function showTab(name)
             main = {"Main", "Core automation features"},
             event = {"Summer Event", "Summer matchmaking and cards"},
             demon = {"Demon Event", "Swordsmith day / night stages"},
+            halloween = {"Halloween Event", ""},
             player = {"Player", "Player tools and mini games"},
             settings = {"Settings", "Customize your SatisHub"},
             misc = {"Misc", "Special banner and extras"},
@@ -3579,11 +3581,12 @@ local function showTab(name)
         })[name]
         animeUI.pageTitle.Text = titleData[1]
         if animeUI.pageIcon then animeUI.pageIcon:Destroy(); animeUI.pageIcon = nil end
-        animeUI.pageTitle.Position = UDim2.fromOffset(name == "demon" and 50 or 19, 10)
-        if name == "demon" then
-            animeUI.pageIcon = makeDemonThumbnail(animeUI.pageTitle.Parent, UDim2.fromOffset(17, 13), 24)
-        end
-        animeUI.pageDesc.Text = titleData[2]
+        animeUI.pageTitle.Position = UDim2.fromOffset(0, 8)
+        animeUI.pageTitle.Size = UDim2.new(1, 0, 0, 29)
+        animeUI.pageTitle.TextXAlignment = Enum.TextXAlignment.Center
+        -- Keep the page header clean; event pictograms live only in the sidebar.
+        animeUI.pageDesc.Text = ""
+        animeUI.pageDesc.Visible = false
         animeUI.scroll.CanvasPosition = Vector2.new(0, 0)
         -- Keep title static to reduce UI work on switching.
     end
@@ -3599,6 +3602,9 @@ tabInfo.event.btn.MouseButton1Click:Connect(function()
 end)
 tabInfo.demon.btn.MouseButton1Click:Connect(function()
     showTab("demon")
+end)
+tabInfo.halloween.btn.MouseButton1Click:Connect(function()
+    showTab("halloween")
 end)
 tabInfo.player.btn.MouseButton1Click:Connect(function()
 	showTab("player")
@@ -3679,7 +3685,7 @@ else
 end
 
 -- Restore a saved custom background without losing its other palette colors.
-if state.themePreset == "Custom" and tostring(state.themeColor or "") ~= "" then
+if false and state.themePreset == "Custom" and tostring(state.themeColor or "") ~= "" then
     local ok, value = pcall(Color3.fromHex, state.themeColor)
     if ok and value then
         currentPalette = {id="Custom", base=value, sidebar=currentPalette.sidebar, panel=currentPalette.panel,
@@ -5076,7 +5082,7 @@ task.spawn(function()
 	fill.Parent = track
 
 	local fillGrad = Instance.new("UIGradient")
-	fillGrad.Color = RAINBOW
+	fillGrad.Color = ColorSequence.new(currentPalette.accent, currentPalette.accent)
 	fillGrad.Parent = fill
 	corner(fill, 4)
 
