@@ -109,6 +109,7 @@ local state = {
     keyValidUntil = 0,
     keyAuthVersion = "",
     earlyNoticeSeen = false,
+    welcomeChangelogSeen = false, -- show the concise update table once on manual launch
 	rgbEnabled = false,
 	themeColor = "",
 	themePreset = "GitHub",
@@ -330,7 +331,7 @@ end
 
 -- ===== Auto execute on teleport / server change =====
 -- Unique marker used to detect whether the saved satishub.lua is this updated version.
-local SCRIPT_BUILD = "SatisHub-V3.9.23-Halloween-Click-Place"
+local SCRIPT_BUILD = "SatisHub-V3.9.27-Whats-New-Start-Retry"
 -- Option A: put your raw script URL here (GitHub raw, pastebin raw, etc.)
    local SCRIPT_URL = "https://raw.githubusercontent.com/satisxx/anime-adventuresv3/main/satishubv3.lua"
 -- Option B (if URL is empty): save this script in your executor's workspace folder.
@@ -1095,92 +1096,187 @@ task.spawn(function()
     end
 end)
 
--- ===== First-time notice (only after successful key verification) =====
-local function showFirstKeyNotice()
-    if state.earlyNoticeSeen then return end
-	local acknowledged = false
+-- ===== What's New: one-time compact table shown after authentication/loading =====
+-- This replaces the old lengthy first-run disclaimer. Mark it as seen only
+-- when Continue is clicked; saveSettings persists across server changes.
+env.SatisHubStartupFinished = false
+env.SatisHubWhatsNewOpen = false
+function env.SatisHubShowWhatsNewOnce()
+    if state.welcomeChangelogSeen or env.SatisHubWhatsNewOpen or not alive() then return end
+    env.SatisHubWhatsNewOpen = true
 
-	local nCard = Instance.new("Frame")
-	nCard.Size = UDim2.fromOffset(330, 0)
-	nCard.AutomaticSize = Enum.AutomaticSize.Y
-	nCard.AnchorPoint = Vector2.new(0.5, 0.5)
-	nCard.Position = UDim2.fromScale(0.5, 0.5)
-	nCard.BackgroundColor3 = currentTheme
-	nCard.BorderSizePixel = 0
-	nCard.Parent = gui
-	corner(nCard, 14)
-	addRgbStroke(nCard, 3)
+    local overlay = Instance.new("Frame")
+    overlay.Name = "SatisHubWhatsNew"
+    overlay.Size = UDim2.fromScale(1, 1)
+    overlay.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    overlay.BackgroundTransparency = 0.30
+    overlay.BorderSizePixel = 0
+    overlay.Active = true
+    overlay.ZIndex = 100
+    overlay.Parent = gui
 
-	local nLayout = Instance.new("UIListLayout")
-	nLayout.Padding = UDim.new(0, 10)
-	nLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	nLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-	nLayout.Parent = nCard
+    local card = Instance.new("Frame")
+    card.Name = "WhatsNewCard"
+    card.AnchorPoint = Vector2.new(0.5, 0.5)
+    card.Position = UDim2.fromScale(0.5, 0.5)
+    card.Size = UDim2.new(0.90, 0, 0.82, 0)
+    card.BackgroundColor3 = currentPalette.panel
+    card.BorderSizePixel = 0
+    card.ZIndex = 101
+    card.Parent = overlay
+    corner(card, 12)
+    local constraint = Instance.new("UISizeConstraint")
+    constraint.MaxSize = Vector2.new(560, 480)
+    constraint.Parent = card
+    local outline = Instance.new("UIStroke")
+    outline.Color = currentPalette.accent
+    outline.Thickness = 1
+    outline.Transparency = 0.30
+    outline.Parent = card
 
-	local nPad = Instance.new("UIPadding")
-	nPad.PaddingTop = UDim.new(0, 16)
-	nPad.PaddingBottom = UDim.new(0, 16)
-	nPad.PaddingLeft = UDim.new(0, 16)
-	nPad.PaddingRight = UDim.new(0, 16)
-	nPad.Parent = nCard
+    local title = Instance.new("TextLabel")
+    title.Name = "WhatsNewTitle"
+    title.Position = UDim2.fromOffset(18, 14)
+    title.Size = UDim2.new(1, -36, 0, 28)
+    title.BackgroundTransparency = 1
+    title.Text = "WHAT'S NEW"
+    title.TextColor3 = WHITE
+    title.TextSize = 21
+    title.Font = Enum.Font.GothamBold
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.ZIndex = 102
+    title.Parent = card
 
-	local function nText(text, order, size, color, bold)
-		local l = Instance.new("TextLabel")
-		l.Size = UDim2.new(1, 0, 0, 0)
-		l.AutomaticSize = Enum.AutomaticSize.Y
-		l.BackgroundTransparency = 1
-		l.Text = text
-		l.TextWrapped = true
-		l.TextColor3 = color
-		l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
-		l.TextSize = size
-		l.TextXAlignment = Enum.TextXAlignment.Center
-		l.LayoutOrder = order
-		l.Parent = nCard
-		return l
-	end
+    local subtitle = Instance.new("TextLabel")
+    subtitle.Position = UDim2.fromOffset(18, 43)
+    subtitle.Size = UDim2.new(1, -36, 0, 19)
+    subtitle.BackgroundTransparency = 1
+    subtitle.Text = "SatisHub updates since the original version"
+    subtitle.TextColor3 = currentPalette.muted
+    subtitle.TextSize = 11
+    subtitle.Font = Enum.Font.Gotham
+    subtitle.TextXAlignment = Enum.TextXAlignment.Left
+    subtitle.TextTruncate = Enum.TextTruncate.AtEnd
+    subtitle.ZIndex = 102
+    subtitle.Parent = card
 
-	nText("SatisHub - Early Version", 1, 20, WHITE, true)
-	nText(
-		"SatisHub is a new script developed and maintained by just one person.",
-		2,
-		14,
-		Color3.fromRGB(230, 230, 230),
-		false
-	)
-	nText(
-		"Some features may have bugs, unexpected behavior, or compatibility issues. Thank you for your patience while the script is improved!",
-		3,
-		12,
-		Color3.fromRGB(175, 175, 185),
-		false
-	)
+    local rule = Instance.new("Frame")
+    rule.Position = UDim2.fromOffset(18, 71)
+    rule.Size = UDim2.new(1, -36, 0, 1)
+    rule.BackgroundColor3 = currentPalette.accent
+    rule.BackgroundTransparency = 0.55
+    rule.BorderSizePixel = 0
+    rule.ZIndex = 102
+    rule.Parent = card
 
-	local nBtn = Instance.new("TextButton")
-	nBtn.Size = UDim2.new(1, 0, 0, 36)
-	nBtn.BackgroundColor3 = currentTheme:Lerp(WHITE, 0.14)
-	nBtn.Text = "Continue"
-	nBtn.TextColor3 = WHITE
-	nBtn.Font = Enum.Font.GothamBold
-	nBtn.TextSize = 14
-	nBtn.BorderSizePixel = 0
-	nBtn.AutoButtonColor = false
-	nBtn.LayoutOrder = 5
-	nBtn.Parent = nCard
-	corner(nBtn, 8)
-	addRgbStroke(nBtn, 1.5)
-	nBtn.MouseButton1Click:Connect(function()
-		acknowledged = true
-	end)
+    local tableHead = Instance.new("Frame")
+    tableHead.Position = UDim2.fromOffset(18, 80)
+    tableHead.Size = UDim2.new(1, -36, 0, 28)
+    tableHead.BackgroundColor3 = currentPalette.control
+    tableHead.BorderSizePixel = 0
+    tableHead.ZIndex = 102
+    tableHead.Parent = card
+    corner(tableHead, 6)
 
-	repeat
-		task.wait(0.1)
-	until acknowledged or not alive()
+    local function cell(parentObj, content, xScale, widthScale, font, color, size, z)
+        local label = Instance.new("TextLabel")
+        label.BackgroundTransparency = 1
+        label.Position = UDim2.new(xScale, 8, 0, 0)
+        label.Size = UDim2.new(widthScale, -12, 1, 0)
+        label.Font = font
+        label.Text = content
+        label.TextColor3 = color
+        label.TextSize = size
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.TextYAlignment = Enum.TextYAlignment.Center
+        label.TextWrapped = true
+        label.ZIndex = z
+        label.Parent = parentObj
+        return label
+    end
+    cell(tableHead, "MENU", 0, 0.31, Enum.Font.GothamBold, currentPalette.muted, 10, 103)
+    cell(tableHead, "UPDATES", 0.31, 0.69, Enum.Font.GothamBold, currentPalette.muted, 10, 103)
 
-	nCard:Destroy()
-	if not alive() then return end
-    state.earlyNoticeSeen = true
-    saveSettings()
+    local scroller = Instance.new("ScrollingFrame")
+    scroller.Name = "WhatsNewTable"
+    scroller.Position = UDim2.fromOffset(18, 113)
+    scroller.Size = UDim2.new(1, -36, 1, -176)
+    scroller.BackgroundTransparency = 1
+    scroller.BorderSizePixel = 0
+    scroller.ScrollBarThickness = 3
+    scroller.ScrollBarImageColor3 = currentPalette.accent
+    scroller.ScrollingDirection = Enum.ScrollingDirection.Y
+    scroller.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    scroller.CanvasSize = UDim2.fromOffset(0, 0)
+    scroller.ZIndex = 102
+    scroller.Parent = card
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 4)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = scroller
+
+    -- Intentionally short: these are changes made throughout this conversation,
+    -- not a complete list of every legacy option in the hub.
+    local highlights = {
+        {"Design", "Compact UI, refined icons, round S logo"},
+        {"Themes", "9 presets with matching accent colors"},
+        {"Main", "Daily Challenge, Auto Leave and unit tools"},
+        {"Summer", "Auto Join Event in its own tab"},
+        {"Demon", "Auto Day Stage and Auto Night Stage"},
+        {"Halloween", "Tower entry, auto climb, next floor"},
+        {"Placement", "Click Place Units; Location Chosen"},
+        {"Misc", "2 banners x10, Battle Pass, redeem codes"},
+        {"Settings", "Anti-AFK, auto-scan, teleport reload"},
+        {"Performance", "Lobby lag tweaks and farming stats"},
+    }
+    for i, item in ipairs(highlights) do
+        local row = Instance.new("Frame")
+        row.Name = "UpdateRow" .. i
+        row.Size = UDim2.new(1, -5, 0, 34)
+        row.BackgroundColor3 = currentPalette.control
+        row.BackgroundTransparency = i % 2 == 0 and 0.55 or 0.35
+        row.BorderSizePixel = 0
+        row.LayoutOrder = i
+        row.ZIndex = 103
+        row.Parent = scroller
+        corner(row, 5)
+        cell(row, item[1], 0, 0.31, Enum.Font.GothamBold, WHITE, 11, 104)
+        cell(row, item[2], 0.31, 0.69, Enum.Font.Gotham, currentPalette.text, 11, 104)
+    end
+
+    local tip = Instance.new("TextLabel")
+    tip.Position = UDim2.new(0, 18, 1, -56)
+    tip.Size = UDim2.new(0.48, 0, 0, 34)
+    tip.BackgroundTransparency = 1
+    tip.Text = "Shown once on first launch"
+    tip.TextColor3 = currentPalette.muted
+    tip.TextSize = 10
+    tip.Font = Enum.Font.Gotham
+    tip.TextXAlignment = Enum.TextXAlignment.Left
+    tip.ZIndex = 102
+    tip.Parent = card
+
+    local continue = Instance.new("TextButton")
+    continue.Name = "WhatsNewContinue"
+    continue.AnchorPoint = Vector2.new(1, 0)
+    continue.Position = UDim2.new(1, -18, 1, -54)
+    continue.Size = UDim2.new(0.42, 0, 0, 36)
+    continue.BackgroundColor3 = currentPalette.accent
+    continue.TextColor3 = WHITE
+    continue.Text = "Continue"
+    continue.TextSize = 13
+    continue.Font = Enum.Font.GothamBold
+    continue.BorderSizePixel = 0
+    continue.ZIndex = 103
+    continue.Parent = card
+    corner(continue, 7)
+    continue.MouseButton1Click:Connect(function()
+        if not alive() then return end
+        state.welcomeChangelogSeen = true
+        saveSettings()
+        env.SatisHubWhatsNewOpen = false
+        overlay:Destroy()
+    end)
 end
 
 local frame = Instance.new("Frame")
@@ -1744,7 +1840,7 @@ do
     version.Size = UDim2.fromOffset(82, 30)
     version.Position = UDim2.new(1, -93, 0, 15)
     version.BackgroundTransparency = 1
-    version.Text = "v3.9.23"
+    version.Text = "v3.9.27"
     version.Font = Enum.Font.GothamBold
     version.TextColor3 = currentPalette.accent
     version.TextSize = 12
@@ -1987,14 +2083,25 @@ end)
 env.SatisHubClimbUI = { floorBox = climbFloorBox }
 end)()
 
--- Place up to six units near the spot the user clicks in the game world.
--- Uses the same learned/manual unit IDs as Random Place Units; no background loop.
-makeToggle(halloweenPage, "Click Place Units", 4, function(v)
-    state.clickPlaceUnits = v
-    if v then
-        print("[SatisHub] Click Place Units enabled: click the ground to place nearby units")
-    end
-end, state.clickPlaceUnits)
+-- One-shot placement mode: after the first valid world location is selected,
+-- the toggle switches OFF and shows 'Location Chosen'. Further gameplay clicks
+-- are ignored. Clicking the option again re-arms it for another selection.
+do
+    -- Keep these UI references scoped to avoid exceeding Lua's 200-local limit.
+    local clickPlaceButton, setClickPlaceEnabled
+    clickPlaceButton, setClickPlaceEnabled = makeToggle(halloweenPage, "Click Place Units", 4, function(v)
+        state.clickPlaceUnits = v
+        -- Restore the regular text whenever the user explicitly re-arms the mode.
+        if v and clickPlaceButton then
+            local label = clickPlaceButton:FindFirstChild("OptionName")
+            if label then label.Text = "Click Place Units" end
+        end
+        if v then
+            print("[SatisHub] Click Place Units: choose one ground location")
+        end
+    end, state.clickPlaceUnits)
+    env.SatisHubClickPlaceControl = {button = clickPlaceButton, set = setClickPlaceEnabled}
+end
 
 local setAutoCard, setRandomCard
 local _
@@ -3385,7 +3492,7 @@ local function makeText(parentObj, text, order, size, color, bold)
 	return l
 end
 
-makeText(aboutPage, "SatisHub V3.9.23", 1, 16, WHITE, true)
+makeText(aboutPage, "SatisHub V3.9.27", 1, 16, WHITE, true)
 makeText(aboutPage, "Discord: satis1x", 2, 14, Color3.fromRGB(210, 210, 220), true)
 
 local copyBtn = makeButton(aboutPage, "Copy Discord", 3)
@@ -3827,6 +3934,19 @@ local function unlockMenu()
     tabsRow.Visible = true
     showTab("main")
     setMinimized(true)
+    -- Let the loading splash finish, then show the table on the very first
+    -- authenticated manual launch. Teleport auto-execution remains unobstructed.
+    if not fromQueue and not state.welcomeChangelogSeen then
+        task.spawn(function()
+            while alive() and gui.Parent and not env.SatisHubStartupFinished do
+                task.wait(0.1)
+            end
+            if alive() and gui.Parent and env.SatisHubStartupFinished then
+                task.wait(0.15)
+                env.SatisHubShowWhatsNewOnce()
+            end
+        end)
+    end
 end
 
 local function verificar()
@@ -3845,10 +3965,7 @@ local function verificar()
         task.spawn(function()
             task.wait(2)
             if not alive() or not gui.Parent then return end
-            -- Early Version notice is shown ONLY after the first correct key.
-            -- It never appears again once Continue has been clicked.
-            showFirstKeyNotice()
-            if not alive() or not gui.Parent then return end
+            -- The one-time What's New table appears after loading and unlock.
             unlockMenu()
         end)
     else
@@ -5060,7 +5177,19 @@ do
             task.wait(0.08)
         end
         print(("[SatisHub] Click Place: placed %d unit(s) near selected spot"):format(placed))
-        if placed == 0 then placeNotice("No units placed; check funds, unit IDs and permitted ground") end
+        if placed == 0 then
+            placeNotice("Location selected, but no units placed; check funds, IDs and ground")
+        end
+        -- Only one location per activation. Switch OFF after trying the cluster,
+        -- so the player can use the mouse normally with no extra placements.
+        -- The label remains visible until the user clicks to select again.
+        local control = env.SatisHubClickPlaceControl
+        if alive() and state.clickPlaceUnits and control and control.set then
+            control.set(false)
+            local label = control.button and control.button:FindFirstChild("OptionName")
+            if label then label.Text = "Location Chosen" end
+            print("[SatisHub] Location Chosen. Click the option again to choose a new spot.")
+        end
     end
 
     UserInputService.InputBegan:Connect(function(input, processed)
@@ -5346,6 +5475,57 @@ task.spawn(function()
     local standaloneEnteredThisServer = false
     local standaloneRetryAt = 0
     local standaloneWasEnabled = false
+    local portalTeleporting = false
+    local climbSequenceId = 0
+
+    -- Track the actual teleport state, not just the remote's response.
+    -- An unsuccessful teleport must re-arm Start retries in the same lobby.
+    pcall(function()
+        Players.LocalPlayer.OnTeleport:Connect(function(teleportState)
+            if teleportState == Enum.TeleportState.Started or
+                teleportState == Enum.TeleportState.InProgress then
+                portalTeleporting = true
+            elseif teleportState == Enum.TeleportState.Failed then
+                portalTeleporting = false
+                if alive() and state.autoClimbFloor and state.climbPhase == "requested" then
+                    print("[SatisHub] Tower teleport failed; retrying portal Start")
+                end
+            end
+        end)
+    end)
+
+    -- Press the server-side Start action once per 3 seconds after the portal
+    -- is opened. Do not stop because InvokeServer returned: a successful
+    -- response does not prove that Roblox actually started teleporting.
+    local function retryPortalStart(floor, sourcePlace, sourceJob, sequenceId)
+        local attempts = 0
+        while alive() and state.autoClimbFloor and not portalTeleporting and
+            not matchEnding and state.climbPhase == "requested" and
+            sequenceId == climbSequenceId and
+            tonumber(game.PlaceId) == sourcePlace and
+            tostring(game.JobId or "") == sourceJob and
+            math.max(1, math.floor(tonumber(state.climbFloor) or 2)) == floor do
+
+            attempts = attempts + 1
+            local okStart, response = invokeRet("request_start_game", "_lobbytemplateportal2")
+            if not alive() or not state.autoClimbFloor or sequenceId ~= climbSequenceId then
+                break
+            end
+            if not okStart or response == false then
+                if attempts == 1 or attempts % 5 == 0 then
+                    warn("[SatisHub] Tower Start retry " .. attempts ..
+                        " rejected: " .. tostring(response))
+                end
+            elseif attempts == 1 or attempts % 5 == 0 then
+                print("[SatisHub] Tower Start requested (attempt " .. attempts ..
+                    "); waiting for teleport")
+            end
+            -- Never overlap start requests. If the remote yields, the next
+            -- attempt begins three seconds after the previous returns.
+            task.wait(3)
+        end
+        busy = false
+    end
 
     task.spawn(function()
         local eps = ReplicatedStorage:WaitForChild("endpoints", 25)
@@ -5404,6 +5584,7 @@ task.spawn(function()
         end
 
         if not state.autoClimbFloor then
+            climbSequenceId = climbSequenceId + 1
             busy = false
             lastFloor = nil
             retryAt = 0
@@ -5418,8 +5599,11 @@ task.spawn(function()
             local origin = tonumber(state.climbLobbyPlaceId) or 0
             local here = tonumber(game.PlaceId) or 0
             if phase == "idle" and (origin == 0 or here == origin)
-                and not busy and not matchEnding and os.clock() >= retryAt then
+                and not busy and not matchEnding and not portalTeleporting and
+                os.clock() >= retryAt then
                 busy = true
+                climbSequenceId = climbSequenceId + 1
+                local currentSequenceId = climbSequenceId
                 local sourcePlace = here
                 local sourceJob = tostring(game.JobId or "")
                 state.climbLobbyPlaceId = sourcePlace
@@ -5458,18 +5642,32 @@ task.spawn(function()
                         return
                     end
 
-                    -- 3. One second after the portal request succeeds, start it.
+                    -- 3. After the floor portal opens, wait 1 second, then
+                    -- press Start every 3 seconds until teleport actually begins.
                     task.wait(1)
                     if not alive() or not state.autoClimbFloor or
-                        state.climbPhase ~= "requested" then return end
-                    local okStart, startResponse = invokeRet("request_start_game", "_lobbytemplateportal2")
-                    if not alive() or not state.autoClimbFloor then return end
-                    busy = false
-                    if not okStart or startResponse == false then
-                        rejectStep("request_start_game", startResponse)
+                        currentSequenceId ~= climbSequenceId then
+                        busy = false
                         return
                     end
-                    print("[SatisHub] Halloween climb: started floor " .. floor .. "; awaiting arena completion")
+                    retryPortalStart(floor, sourcePlace, sourceJob, currentSequenceId)
+                    -- Keep climbPhase='requested' while teleporting. The next
+                    -- server changes it to 'in_run', preventing double entries.
+                end)
+            elseif phase == "requested" and not busy and not matchEnding and
+                not portalTeleporting and tonumber(game.PlaceId) == origin and
+                tostring(game.JobId or "") == tostring(state.climbLobbyJobId or "") then
+                -- If a teleport failed, or the script was reloaded in the
+                -- portal lobby, resume pressing Start without re-entering the
+                -- tower and without changing the saved floor.
+                busy = true
+                climbSequenceId = climbSequenceId + 1
+                local resumeSequence = climbSequenceId
+                local resumeFloor = floor
+                local resumePlace = here
+                local resumeJob = tostring(game.JobId or "")
+                task.spawn(function()
+                    retryPortalStart(resumeFloor, resumePlace, resumeJob, resumeSequence)
                 end)
             end
         end
@@ -5719,6 +5917,7 @@ task.spawn(function()
 	end
 
 	card:Destroy()
+    env.SatisHubStartupFinished = true
 	-- Start minimized after loading, except when the user must enter the key.
     if keyPage.Visible then
         frame.Visible = true
@@ -5727,4 +5926,3 @@ task.spawn(function()
         setMinimized(true)
     end
 end)
- 
