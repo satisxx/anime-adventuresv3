@@ -1087,7 +1087,7 @@ msgKey.TextXAlignment = Enum.TextXAlignment.Center
 
 -- Tabs row
 local tabsRow = Instance.new("Frame")
-tabsRow.Size = UDim2.new(1, 0, 0, 34)
+tabsRow.Size = UDim2.new(1, 0, 0, 66)
 tabsRow.BackgroundTransparency = 1
 tabsRow.LayoutOrder = 2
 tabsRow.Visible = false
@@ -1099,9 +1099,10 @@ tabsPad.PaddingRight = UDim.new(0, 10)
 tabsPad.PaddingTop = UDim.new(0, 6)
 tabsPad.Parent = tabsRow
 
-local tabsLayout = Instance.new("UIListLayout")
-tabsLayout.FillDirection = Enum.FillDirection.Horizontal
-tabsLayout.Padding = UDim.new(0, 6)
+local tabsLayout = Instance.new("UIGridLayout")
+tabsLayout.CellSize = UDim2.new(1/3, -4, 0, 26)
+tabsLayout.CellPadding = UDim2.fromOffset(6, 4)
+tabsLayout.FillDirectionMaxCells = 3
 tabsLayout.SortOrder = Enum.SortOrder.LayoutOrder
 tabsLayout.Parent = tabsRow
 
@@ -1128,8 +1129,10 @@ end
 
 local tabMain = makeTab("Main", 1, "main")
 local tabPlayer = makeTab("Player", 2, "player")
-local tabSettings = makeTab("Settings", 3, "settings")
-local tabAbout = makeTab("About", 4, "about")
+local tabSummer = makeTab("Summer Event", 3, "summer")
+local tabDemon = makeTab("Demon Event", 4, "demon")
+local tabSettings = makeTab("Settings", 5, "settings")
+local tabAbout = makeTab("About", 6, "about")
 
 refreshTabs = function()
 	for key, info in pairs(tabInfo) do
@@ -1207,7 +1210,13 @@ makeToggle(mainPage, "FPS BOOST", 7, function(v)
 	end)
 end)
 
-makeToggle(mainPage, "Auto Join Event", 8, function(v)
+local summerPage = makePage(body, 7)
+summerPage.Visible = false
+local demonPage = makePage(body, 8)
+demonPage.Visible = false
+makeLabel(demonPage, "Auto Day Stage — unavailable", 1)
+
+makeToggle(summerPage, "Auto Join Event", 1, function(v)
 	state.autoJoinEvent = v
 end, state.autoJoinEvent)
 
@@ -2485,6 +2494,8 @@ local function showTab(name)
 	playerPage.Visible = (name == "player")
 	settingsPage.Visible = (name == "settings")
 	aboutPage.Visible = (name == "about")
+	summerPage.Visible = (name == "summer")
+	demonPage.Visible = (name == "demon")
 	refreshTabs()
 end
 
@@ -2496,6 +2507,12 @@ tabPlayer.MouseButton1Click:Connect(function()
 end)
 tabSettings.MouseButton1Click:Connect(function()
 	showTab("settings")
+end)
+tabSummer.MouseButton1Click:Connect(function()
+	showTab("summer")
+end)
+tabDemon.MouseButton1Click:Connect(function()
+	showTab("demon")
 end)
 tabAbout.MouseButton1Click:Connect(function()
 	showTab("about")
