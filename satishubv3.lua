@@ -79,7 +79,10 @@ local state = {
     autoClimbFloor = false,
     autoPlaceNearStar = false, -- standalone: locate goal star + red path and place nearby
     climbFloor = 2,
-    climbPhase = "idle",      -- idle -> requested -> in_run -> completed -> idle
+    climbPhase = "idle",      -- idle -> entering -> opening -> requested -> in_run -> completed
+    climbFlowVersion = 0,
+    climbEntryStartedAt = 0,
+    climbHomePlaceId = 0,
     climbLobbyPlaceId = 0,
     climbLobbyJobId = "",
     climbCompletedPlaceId = 0,
@@ -185,6 +188,29 @@ if not state.christmasThemeInitialized then
     saveSettings()
 end
 
+-- V3.9.35: older releases stored "requested" BEFORE entering the tower, so
+-- a slow enter could leave Auto Climb stuck, resuming only Start calls with no
+-- actual portal. Recover once, in the same lobby, keeping the selected floor.
+do
+    local FLOW_VERSION = 35
+    if tonumber(state.climbFlowVersion) ~= FLOW_VERSION then
+        local phase = tostring(state.climbPhase or "idle")
+        local sameLobby = tonumber(state.climbLobbyPlaceId) == tonumber(game.PlaceId) and
+            tostring(state.climbLobbyJobId or "") == tostring(game.JobId or "")
+        if state.autoClimbFloor and sameLobby and
+            (phase == "requested" or phase == "error" or
+             phase == "entering" or phase == "opening") then
+            state.climbPhase = "idle"
+            state.climbEntryStartedAt = 0
+            state.climbLobbyPlaceId = 0
+            state.climbLobbyJobId = ""
+            print("[SatisHub] Tower: resetting incomplete setup from previous build; selected floor kept")
+        end
+        state.climbFlowVersion = FLOW_VERSION
+        saveSettings()
+    end
+end
+
 -- Halloween arena progression survives server transitions via existing settings.
 -- Advance ONLY after receiving game_finished during a requested climb, then
 -- returning to the place where the user first enabled Auto Climb Floor.
@@ -193,19 +219,37 @@ do
     local currentPlace = tonumber(game.PlaceId) or 0
     local currentJob = tostring(game.JobId or "")
     local lobbyPlace = tonumber(state.climbLobbyPlaceId) or 0
+    local homePlace = tonumber(state.climbHomePlaceId) or 0
     local phase = tostring(state.climbPhase or "idle")
     if state.autoClimbFloor and lobbyPlace > 0 then
         local fromFinishedServer =
             currentPlace ~= (tonumber(state.climbCompletedPlaceId) or 0) or
             currentJob ~= tostring(state.climbCompletedJobId or "")
-        if phase == "completed" and currentPlace == lobbyPlace and fromFinishedServer then
+        if phase == "completed" and
+            (currentPlace == lobbyPlace or (homePlace > 0 and currentPlace == homePlace)) and
+            fromFinishedServer then
             state.climbFloor = math.max(1, math.floor(tonumber(state.climbFloor) or 2) + 1)
             state.climbPhase = "idle"
             state.climbCompletedPlaceId = 0
             state.climbCompletedJobId = ""
+            state.climbLobbyPlaceId = currentPlace
             state.climbLobbyJobId = currentJob
+            state.climbEntryStartedAt = 0
             saveSettings()
             print("[SatisHub] Halloween climb: returned to lobby; next floor " .. tostring(state.climbFloor))
+        elseif phase == "entering" and
+            (currentPlace ~= lobbyPlace or currentJob ~= tostring(state.climbLobbyJobId or "")) then
+            -- Some places move players to a separate tower lobby on Enter.
+            -- Do not classify that first move as the climb match, and do not
+            -- call arena_lobby_enter for a second time in the new server.
+            state.climbLobbyPlaceId = currentPlace
+            state.climbLobbyJobId = currentJob
+            saveSettings()
+            print("[SatisHub] Tower: entered a separate lobby; continuing portal setup")
+        elseif phase == "opening" and
+            (currentPlace ~= lobbyPlace or currentJob ~= tostring(state.climbLobbyJobId or "")) then
+            state.climbPhase = "in_run"
+            saveSettings()
         elseif phase == "requested" and
             (currentPlace ~= lobbyPlace or currentJob ~= tostring(state.climbLobbyJobId or "")) then
             state.climbPhase = "in_run"
@@ -345,7 +389,7 @@ end
 
 -- ===== Auto execute on teleport / server change =====
 -- Unique marker used to detect whether the saved satishub.lua is this updated version.
-local SCRIPT_BUILD = "SatisHub-V3.9.32-Independent-NearStar"
+local SCRIPT_BUILD = "SatisHub-V3.9.35-Tower-Flow-Restored"
 -- Option A: put your raw script URL here (GitHub raw, pastebin raw, etc.)
    local SCRIPT_URL = "https://raw.githubusercontent.com/satisxx/anime-adventuresv3/main/satishubv3.lua"
 -- Option B (if URL is empty): save this script in your executor's workspace folder.
@@ -1978,7 +2022,7 @@ do
     version.Size = UDim2.fromOffset(82, 30)
     version.Position = UDim2.new(1, -93, 0, 15)
     version.BackgroundTransparency = 1
-    version.Text = "v3.9.32"
+    version.Text = "v3.9.35"
     version.Font = Enum.Font.GothamBold
     version.TextColor3 = currentPalette.accent
     version.TextSize = 12
@@ -2179,6 +2223,8 @@ local climbButton, setClimbEnabled = makeToggle(halloweenPage, "Auto Climb Floor
     state.autoClimbFloor = v
     if not v then
         state.climbPhase = "idle"
+        state.climbEntryStartedAt = 0
+        state.climbHomePlaceId = 0
         state.climbCompletedPlaceId = 0
         state.climbCompletedJobId = ""
         state.climbLobbyPlaceId = 0
@@ -2209,6 +2255,8 @@ climbFloorBox.FocusLost:Connect(function()
         -- A manual change is explicit: restart the climb sequence at this floor.
         state.climbFloor = n
         state.climbPhase = "idle"
+        state.climbEntryStartedAt = 0
+        state.climbHomePlaceId = 0
         state.climbCompletedPlaceId = 0
         state.climbCompletedJobId = ""
         state.climbLobbyPlaceId = 0
@@ -2228,7 +2276,7 @@ env.SatisHubSetStarPlace = select(2, makeToggle(halloweenPage, "Auto Place Near 
         env.SatisHubSetRandomPlace(false)
     end
 end, state.autoPlaceNearStar))
-env.SatisHubStarPlaceStatus = makeLabel(halloweenPage, "Near Star: waiting for match", 5)
+env.SatisHubStarPlaceStatus = makeLabel(halloweenPage, "Near Star: detecting pre-wave path", 5)
 env.SatisHubStarPlaceStatus.TextColor3 = currentPalette.muted
 env.SatisHubStarPlaceStatus.TextSize = 11
 
@@ -3624,7 +3672,7 @@ local function makeText(parentObj, text, order, size, color, bold)
 	return l
 end
 
-makeText(aboutPage, "SatisHub V3.9.32", 1, 16, WHITE, true)
+makeText(aboutPage, "SatisHub V3.9.35", 1, 16, WHITE, true)
 makeText(aboutPage, "Discord: satis1x", 2, 14, Color3.fromRGB(210, 210, 220), true)
 
 local copyBtn = makeButton(aboutPage, "Copy Discord", 3)
@@ -5384,106 +5432,168 @@ local function collectUnitIds()
     return list
 end
 
--- ===== Halloween: independent near-star placement on dynamic floors =====
--- This is intentionally separate from Random Place Units. Detects map
--- decorations once per server (not every frame); no fixed coordinates.
+-- ===== Halloween: cached placement near the pre-wave red path =====
+-- In this arena the glowing paths are temporary: the pre-wave decals/parts
+-- disappear when the fight begins. Capture WORLD POSITIONS before that happens.
+-- Each new Roblox server/floor must capture its own geometry. No permanent map
+-- coordinates, loops over hidden UI, or random fallback across the map.
 do
-    local markers, lastScanAt = nil, -100
-    local successCount, retryAt, unitScanAt = 0, 0, -100
-    local lastLogAt = -100
+    local snapshot, firstAnchor, scanAt, retryAt, unitScanAt = nil, nil, -100, 0, -100
+    local placed, candidateIndex, lastLog = 0, 0, -100
+    local wasOn = false
+    local sessionKey
     local function status(message)
-        if env.SatisHubStarPlaceStatus and env.SatisHubStarPlaceStatus.Parent then
-            env.SatisHubStarPlaceStatus.Text = "Near Star: " .. message
-        end
+        local label = env.SatisHubStarPlaceStatus
+        if label and label.Parent then label.Text = "Near Star: " .. message end
     end
     local function note(message)
         status(message)
-        if os.clock() - lastLogAt > 12 then
+        if os.clock() - lastLog > 10 then
             print("[SatisHub Near Star] " .. message)
-            lastLogAt = os.clock()
+            lastLog = os.clock()
+        end
+    end
+    local function redColor(c)
+        return c.R >= 0.62 and c.R > c.G * 1.28 and c.R > c.B * 1.15
+    end
+    local function namedPath(n)
+        return n:find("path", 1, true) or n:find("lane", 1, true)
+            or n:find("route", 1, true) or n:find("track", 1, true)
+            or n:find("strip", 1, true) or n:find("line", 1, true)
+    end
+    local function addLane(lanes, pos, direction, red, source, anchor)
+        if flatDist(pos, anchor) < 6 or flatDist(pos, anchor) > 125 then return end
+        local tangent = Vector3.new(direction.X, 0, direction.Z)
+        if tangent.Magnitude < 0.05 then tangent = Vector3.new(1, 0, 0) end
+        for _, lane in ipairs(lanes) do
+            if flatDist(lane.pos, pos) < 2.5 then return end
+        end
+        if #lanes < 230 then
+            lanes[#lanes + 1] = {
+                pos = pos, tangent = tangent.Unit, red = red,
+                source = source,
+            }
         end
     end
 
-    local function findMapMarkers()
-        local root = Players.LocalPlayer.Character
-        root = root and root:FindFirstChild("HumanoidRootPart")
-        local reference = root and root.Position
-        local reds, stars = {}, {}
-        local skip = {}
-        local folder = getUnitsFolder()
-        if folder then skip[folder] = true end
+    local function findEarlySnapshot(anchor)
+        -- No _UNITS dependency here: the _UNITS folder may appear only after
+        -- the red lane has already been hidden by the game.
+        local lanes, stars = {}, {}
+        local excluded = {}
+        local units = getUnitsFolder()
+        if units then excluded[units] = true end
         for _, plr in ipairs(Players:GetPlayers()) do
-            if plr.Character then skip[plr.Character] = true end
+            if plr.Character then excluded[plr.Character] = true end
         end
         local queue, index, seen = {workspace}, 1, 0
-        while index <= #queue and seen < 8000 and alive() and state.autoPlaceNearStar do
+        while index <= #queue and seen < 10000 and alive() and state.autoPlaceNearStar do
             local obj = queue[index]
             index = index + 1
             seen = seen + 1
             if obj:IsA("BasePart") then
-                if obj.Transparency < 0.8 then
-                    local c, n = obj.Color, obj.Name:lower()
-                    local gold = c.R > 0.70 and c.G > 0.56 and c.B < 0.48
-                    local namedStar = n:find("star", 1, true) or n:find("goal", 1, true)
-                        or n:find("core", 1, true) or n:find("finish", 1, true)
-                    local red = c.R > 0.64 and c.R > c.G * 1.33
-                        and c.R > c.B * 1.18
-                    local pathName = n:find("path", 1, true) or n:find("track", 1, true)
-                        or n:find("strip", 1, true) or n:find("line", 1, true)
-                        or n:find("lane", 1, true) or n:find("border", 1, true)
-                    if (namedStar or gold) and #stars < 90 then
-                        stars[#stars + 1] = {part = obj, named = namedStar ~= nil, gold = gold}
+                local n, color = obj.Name:lower(), obj.Color
+                local red = redColor(color)
+                local path = namedPath(n)
+                local visible = obj.Transparency < 0.85
+                local gold = color.R > .70 and color.G > .53 and color.B < .46
+                if visible and (gold or n:find("star", 1, true) or n:find("goal", 1, true))
+                    and flatDist(obj.Position, anchor) < 80 and #stars < 50 then
+                    stars[#stars + 1] = obj.Position
+                end
+                if obj.Size.Magnitude > 2 and
+                    ((red and (visible or path) and (obj.Material == Enum.Material.Neon or path))
+                    or (path and (visible or obj.Transparency < 1))) then
+                    local tangent = (obj.Size.X >= obj.Size.Z) and obj.CFrame.RightVector
+                        or obj.CFrame.LookVector
+                    addLane(lanes, obj.Position, tangent, red, obj, anchor)
+                end
+            elseif obj:IsA("Beam") and obj.Enabled then
+                -- In some floors the glowing route is rendered as Beams,
+                -- not as neon BaseParts. Cache attachment world positions.
+                local a, b = obj.Attachment0, obj.Attachment1
+                if a and b and a.Parent and b.Parent then
+                    local p0, p1 = a.WorldPosition, b.WorldPosition
+                    local cp = obj.Color.Keypoints
+                    local isRed = #cp > 0 and redColor(cp[1].Value)
+                    if isRed or namedPath(obj.Name:lower()) then
+                        addLane(lanes, (p0 + p1) * .5, p1 - p0, isRed, obj, anchor)
                     end
-                    if red and (obj.Material == Enum.Material.Neon or pathName)
-                        and obj.Size.Magnitude > 1 and #reds < 280 then
-                        if not reference or flatDist(obj.Position, reference) < 170 then
-                            reds[#reds + 1] = obj
+                end
+            end
+            if not excluded[obj] and obj ~= workspace.CurrentCamera and
+                not obj:IsA("Terrain") then
+                for _, child in ipairs(obj:GetChildren()) do
+                    if not excluded[child] then queue[#queue + 1] = child end
+                end
+            end
+            if seen % 250 == 0 then task.wait() end
+        end
+        if not alive() or not state.autoPlaceNearStar then return nil end
+        -- Yellow spawn-star is often UI/particles, not a 3D BasePart.
+        -- Use the saved player spawn position as the anchor if so.
+        local starPos = anchor
+        for _, pos in ipairs(stars) do
+            if flatDist(pos, anchor) < 17 then starPos = pos; break end
+        end
+        table.sort(lanes, function(a, b)
+            local as = (a.red and 18 or 0) - math.abs(flatDist(a.pos, starPos) - 30) * .28
+            local bs = (b.red and 18 or 0) - math.abs(flatDist(b.pos, starPos) - 30) * .28
+            return as > bs
+        end)
+        if #lanes == 0 then return nil end
+        -- Cache GROUND POSITIONS, not Part references: the colored line may
+        -- be destroyed, faded out, or moved when the wave starts.
+        local ignores = {}
+        if units then ignores[#ignores + 1] = units end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Character then ignores[#ignores + 1] = plr.Character end
+        end
+        for _, lane in ipairs(lanes) do
+            if lane.source and lane.source:IsA("BasePart") then
+                ignores[#ignores + 1] = lane.source
+            end
+        end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = ignores
+        local positions = {}
+        for i = 1, math.min(35, #lanes) do
+            local lane = lanes[i]
+            local normal = Vector3.new(-lane.tangent.Z, 0, lane.tangent.X)
+            for _, forward in ipairs({-4, 0, 4}) do
+                for _, side in ipairs({-12, -9, -6, 6, 9, 12}) do
+                    local probe = lane.pos + lane.tangent * forward + normal * side
+                    if flatDist(probe, starPos) >= 8 and flatDist(probe, starPos) <= 68 then
+                        -- Cast near lane height; raycasts from +100 hit roofs,
+                        -- rocks and elevated decor rather than buildable floor.
+                        local hit = workspace:Raycast(probe + Vector3.new(0, 14, 0),
+                            Vector3.new(0, -34, 0), params)
+                        if hit and hit.Normal.Y >= .90 and hit.Instance and
+                            (hit.Instance:IsA("Terrain") or hit.Instance.CanCollide) and
+                            math.abs(hit.Position.Y - lane.pos.Y) < 6 and
+                            farFrom(positions, hit.Position, MIN_SPACING + 1) then
+                            positions[#positions + 1] = hit.Position
                         end
                     end
                 end
             end
-            if not skip[obj] and not obj:IsA("Terrain") and obj ~= workspace.CurrentCamera then
-                for _, child in ipairs(obj:GetChildren()) do
-                    if not skip[child] then queue[#queue + 1] = child end
-                end
-            end
-            if seen % 275 == 0 then task.wait() end
+            if i % 8 == 0 then task.wait() end
+            if #positions >= 75 then break end
         end
-        if not alive() or not state.autoPlaceNearStar then return nil end
-        -- Require both an independently identified star/goal and red lane.
-        -- No guess based on random player position or stale floor coordinates.
-        local best, highest = nil, -math.huge
-        for _, star in ipairs(stars) do
-            local p = star.part.Position
-            local nearest = math.huge
-            for _, stripe in ipairs(reds) do
-                local dist = flatDist(p, stripe.Position)
-                if dist < nearest then nearest = dist end
-            end
-            if nearest >= 5 and nearest <= 72 then
-                local score = (star.named and 90 or 0) + (star.gold and 35 or 0)
-                    - nearest * 0.3
-                if reference then score = score - flatDist(p, reference) * 0.16 end
-                if score > highest then best, highest = star.part, score end
-            end
-        end
-        if not best then return nil end
-        local selected = {}
-        for _, stripe in ipairs(reds) do
-            local dist = flatDist(best.Position, stripe.Position)
-            if dist >= 7 and dist <= 58 then
-                selected[#selected + 1] = {part = stripe, distance = dist}
-            end
-        end
-        table.sort(selected, function(a,b) return a.distance < b.distance end)
-        if #selected == 0 then return nil end
-        while #selected > 18 do table.remove(selected) end
-        return {star = best, lanes = selected, placeId = game.PlaceId, jobId = game.JobId}
+        if #positions == 0 then return nil end
+        return {
+            places = positions,
+            anchor = starPos,
+            placeId = game.PlaceId,
+            jobId = tostring(game.JobId or ""),
+        }
     end
 
-    local function pickNearRedLane(cache)
-        local folder = getUnitsFolder()
+    local function chooseCachedPlace()
+        if not snapshot or #snapshot.places == 0 then return nil end
         local occupied = {}
+        local folder = getUnitsFolder()
         if folder then
             for _, unit in ipairs(folder:GetChildren()) do
                 local pos = unitGroundPosition(unit)
@@ -5491,126 +5601,122 @@ do
             end
         end
         local ignores = {}
-        if folder then ignores[#ignores+1] = folder end
+        if folder then ignores[#ignores + 1] = folder end
         for _, plr in ipairs(Players:GetPlayers()) do
-            if plr.Character then ignores[#ignores+1] = plr.Character end
+            if plr.Character then ignores[#ignores + 1] = plr.Character end
         end
-        -- Strip parts are decorative/path markers, not placement ground.
-        for _, lane in ipairs(cache.lanes) do ignores[#ignores+1] = lane.part end
-        local rp = RaycastParams.new()
-        rp.FilterType = Enum.RaycastFilterType.Exclude
-        rp.FilterDescendantsInstances = ignores
-        local starPos = cache.star.Position
-        local checks = 0
-        for _, entry in ipairs(cache.lanes) do
-            local lane = entry.part
-            if lane.Parent then
-            local dir = lane.CFrame.RightVector
-            local right = Vector3.new(dir.X, 0, dir.Z)
-            if right.Magnitude < 0.1 then right = Vector3.new(1,0,0) end
-            right = right.Unit
-            local forward = Vector3.new(-right.Z, 0, right.X)
-            for k = 1, 8 do
-                local side = (k % 2 == 0) and -1 or 1
-                local distance = 6 + math.floor((k - 1) / 2) * 3
-                local direction = (k <= 4) and right or forward
-                local probe = lane.Position + direction * (side * distance)
-                if flatDist(probe, starPos) > 5 and flatDist(probe, starPos) < 59 then
-                    local hit = workspace:Raycast(probe + Vector3.new(0, 100, 0),
-                        Vector3.new(0, -240, 0), rp)
-                    if hit and hit.Normal.Y >= 0.85 and hit.Instance and
-                        (hit.Instance:IsA("Terrain") or hit.Instance.CanCollide) then
-                        local pos = hit.Position
-                        if farFrom(occupied, pos, MIN_SPACING) and not isBad(pos) then
-                            return pos
-                        end
-                    end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = ignores
+        for _ = 1, #snapshot.places do
+            candidateIndex = (candidateIndex % #snapshot.places) + 1
+            local pos = snapshot.places[candidateIndex]
+            if farFrom(occupied, pos, MIN_SPACING + 0.5) and not isBad(pos) then
+                local hit = workspace:Raycast(pos + Vector3.new(0, 6, 0),
+                    Vector3.new(0, -12, 0), params)
+                if hit and hit.Normal.Y >= .90 and
+                    math.abs(hit.Position.Y - pos.Y) <= 3 and
+                    (hit.Instance:IsA("Terrain") or hit.Instance.CanCollide) then
+                    return hit.Position
                 end
-                checks = checks + 1
-                if checks >= 65 then return nil end
-            end
             end
         end
         return nil
     end
 
     task.spawn(function()
-        local wasOn = false
         while alive() do
+            local origin = tonumber(state.climbLobbyPlaceId) or 0
+            local inLobby = origin > 0 and tonumber(game.PlaceId) == origin and
+                tostring(game.JobId or "") == tostring(state.climbLobbyJobId or "")
+            local key = tostring(game.PlaceId) .. ":" .. tostring(game.JobId) .. ":" .. tostring(state.climbFloor or 0)
             if not state.autoPlaceNearStar then
-                if wasOn then
-                    markers, successCount, retryAt = nil, 0, 0
-                end
-                status("OFF")
+                if wasOn then snapshot, firstAnchor, placed = nil, nil, 0 end
                 wasOn = false
+                status("OFF")
+                task.wait(2)
+            elseif inLobby then
+                -- Never cache red decorations from the tower lobby itself.
+                status("waiting for next floor")
+                snapshot, firstAnchor, placed = nil, nil, 0
+                wasOn = true
+                sessionKey = key
                 task.wait(2)
             else
-                if not wasOn then
-                    markers, successCount, retryAt, lastScanAt = nil, 0, 0, -100
+                if not wasOn or sessionKey ~= key then
+                    snapshot, firstAnchor, placed, candidateIndex = nil, nil, 0, 0
+                    scanAt, retryAt, unitScanAt = -100, 0, -100
+                    sessionKey = key
                 end
                 wasOn = true
-                local origin = tonumber(state.climbLobbyPlaceId) or 0
-                local inLobby = origin > 0 and tonumber(game.PlaceId) == origin
-                    and tostring(game.JobId or "") == tostring(state.climbLobbyJobId or "")
-                if inLobby or not getUnitsFolder() then
-                    status("waiting for tower match")
-                    task.wait(3)
-                elseif successCount >= 6 then
-                    status("6 units placed on this floor")
-                    task.wait(5)
-                elseif os.clock() < retryAt then
-                    task.wait(1.5)
-                else
-                    if not markers or markers.placeId ~= game.PlaceId
-                        or markers.jobId ~= game.JobId or not markers.star.Parent then
-                        if os.clock() - lastScanAt > 24 then
-                            lastScanAt = os.clock()
-                            status("detecting star and red lane...")
-                            markers = findMapMarkers()
-                        end
-                    end
-                    if not markers then
-                        note("star/red lane not identified; not placing blindly")
-                        retryAt = os.clock() + 8
-                    elseif matchEnding then
-                        task.wait(3)
+                local char = Players.LocalPlayer.Character
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                if not firstAnchor and root then firstAnchor = root.Position end
+
+                -- IMPORTANT: scan *before* _UNITS exists or before Wave 1 starts.
+                if not snapshot and firstAnchor and os.clock() >= scanAt then
+                    scanAt = os.clock() + 16
+                    status("saving pre-wave path...")
+                    snapshot = findEarlySnapshot(firstAnchor)
+                    if snapshot then
+                        print("[SatisHub Near Star] Cached " .. #snapshot.places ..
+                            " ground spots before the red line disappears")
                     else
-                        local ids = collectUnitIds()
-                        if #ids == 0 and os.clock() - unitScanAt > 30 then
-                            unitScanAt = os.clock()
-                            scanUnitIds(false)
-                            ids = collectUnitIds()
-                        end
-                        if #ids == 0 then
-                            note("no unit IDs available")
-                            retryAt = os.clock() + 8
+                        note("red path not located yet; next scan in 16s")
+                    end
+                end
+                if not snapshot then
+                    task.wait(2)
+                elseif placed >= 6 then
+                    status("6 units placed on this floor")
+                    task.wait(4)
+                elseif not getUnitsFolder() then
+                    status("path saved; waiting for unit folder")
+                    task.wait(1.5)
+                elseif matchEnding then
+                    status("match ending")
+                    task.wait(2)
+                elseif os.clock() < retryAt then
+                    task.wait(.8)
+                else
+                    local ids = collectUnitIds()
+                    if #ids == 0 and os.clock() >= unitScanAt then
+                        unitScanAt = os.clock() + 25
+                        scanUnitIds(false)
+                        ids = collectUnitIds()
+                    end
+                    if #ids == 0 then
+                        note("no unit IDs found; use Scan Units / set IDs in Main")
+                        retryAt = os.clock() + 8
+                    else
+                        local pos = chooseCachedPlace()
+                        local id = pos and pickId(ids)
+                        if not pos then
+                            note("no valid ground left near saved red path")
+                            retryAt = os.clock() + 10
+                        elseif not id then
+                            note("unit IDs on cooldown or at limit")
+                            retryAt = os.clock() + 5
                         else
-                            local spot = pickNearRedLane(markers)
-                            local id = spot and pickId(ids)
-                            if spot and id then
-                                local ok, reason = tryPlace(id, spot)
-                                if ok then
-                                    successCount = successCount + 1
-                                    goodSpots[#goodSpots+1] = spot
-                                    if #goodSpots > 30 then table.remove(goodSpots, 1) end
-                                    status(("placed %d/6 by the red lane"):format(successCount))
-                                    retryAt = os.clock() + 3
-                                else
-                                    note(reason or "placement not confirmed")
-                                    -- Server decides placement legality and available currency.
-                                    badSpots[#badSpots+1] = {pos=spot, t=os.clock()}
-                                    if #badSpots > 100 then table.remove(badSpots, 1) end
-                                    idRetryAfter[id] = os.clock() + 10
-                                    retryAt = os.clock() + 9
-                                end
+                            local ok, reason = tryPlace(id, pos)
+                            if ok then
+                                placed = placed + 1
+                                goodSpots[#goodSpots+1] = pos
+                                if #goodSpots > 30 then table.remove(goodSpots, 1) end
+                                status(("placed %d/6 by cached red path"):format(placed))
+                                retryAt = os.clock() + 2.5
                             else
-                                note("no valid position or available unit ID near lane")
-                                retryAt = os.clock() + 12
+                                note("placement failed: " .. tostring(reason))
+                                -- Failed placement does not prove that the
+                                -- location is invalid: money or unit cap may
+                                -- be the reason. Cool down requests, rotate IDs.
+                                idRetryAfter[id] = os.clock() + 10
+                                retryAt = os.clock() + 7
                             end
                         end
                     end
+                    task.wait(.5)
                 end
-                task.wait(0.5)
             end
         end
     end)
@@ -5855,8 +5961,9 @@ end)
 
 -- Halloween tower / Auto Climb Floor.
 -- Order when Auto Climb is ON:
---   arena_lobby_enter(nil, false) -> open_arena_portal({Hard, climb, floor})
---   -> wait one second -> request_start_game("_lobbytemplateportal2")
+--   arena_lobby_enter(nil, false) -> wait for tower entry + settling
+--   -> open_arena_portal({Hard, climb, floor}) -> wait for portal settling
+--   -> request_start_game("_lobbytemplateportal2")
 -- Only request_start_game repeats while waiting. The entry and open-portal
 -- steps run ONCE per selected floor; failures require a manual re-arm.
 -- Never interpret a successful request as a completed floor: game_finished
@@ -5882,6 +5989,7 @@ task.spawn(function()
     local standaloneRetryAt = 0
     local standaloneWasEnabled = false
     local portalTeleporting = false
+    local portalTeleportSince = 0
     local climbSequenceId = 0
 
     -- Track the actual teleport state, not just the remote's response.
@@ -5891,8 +5999,10 @@ task.spawn(function()
             if teleportState == Enum.TeleportState.Started or
                 teleportState == Enum.TeleportState.InProgress then
                 portalTeleporting = true
+                portalTeleportSince = os.clock()
             elseif teleportState == Enum.TeleportState.Failed then
                 portalTeleporting = false
+                portalTeleportSince = 0
                 if alive() and state.autoClimbFloor and state.climbPhase == "requested" then
                     print("[SatisHub] Tower teleport failed; retrying portal Start")
                 end
@@ -5914,40 +6024,71 @@ task.spawn(function()
         end)
     end
 
-    -- REPEAT ONLY the requested Start command; tower entry and floor-opening
-    -- are never called from this loop. RemoteFunction is synchronous, so no
-    -- overlapping calls are created even when the server responds slowly.
+    -- Only request_start_game is retried here. Entry and open_arena_portal
+    -- still run exactly once per floor. If InvokeServer hangs, cancel its
+    -- client-side wait before scheduling the next attempt; do not spawn an
+    -- unlimited number of concurrent requests. The server may rate-limit.
     local function retryPortalStart(floor, sourcePlace, sourceJob, sequenceId)
         local attempts = 0
-        while alive() and state.autoClimbFloor and not portalTeleporting and
-            not matchEnding and state.climbPhase == "requested" and
-            sequenceId == climbSequenceId and
-            tonumber(game.PlaceId) == sourcePlace and
-            tostring(game.JobId or "") == sourceJob and
-            math.max(1, math.floor(tonumber(state.climbFloor) or 2)) == floor do
+        local function shouldTry()
+            return alive() and state.autoClimbFloor and not portalTeleporting and
+                state.climbPhase == "requested" and sequenceId == climbSequenceId and
+                tonumber(game.PlaceId) == sourcePlace and
+                tostring(game.JobId or "") == sourceJob and
+                math.max(1, math.floor(tonumber(state.climbFloor) or 2)) == floor
+        end
 
+        while shouldTry() do
             attempts = attempts + 1
             local startedAt = os.clock()
-            local okStart, response = invokeExactPortalStart()
-            if not alive() or not state.autoClimbFloor or sequenceId ~= climbSequenceId then
-                break
+            local finished, okStart, response = false, false, nil
+            print("[SatisHub] Requesting portal Start #" .. attempts ..
+                " (request_start_game / _lobbytemplateportal2)")
+
+            -- RemoteFunction:InvokeServer can yield indefinitely if its server
+            -- callback never responds. A yield here previously stopped *all*
+            -- subsequent retries without any visible error.
+            local callThread = task.spawn(function()
+                okStart, response = invokeExactPortalStart()
+                finished = true
+            end)
+            while shouldTry() and not finished and os.clock() - startedAt < 8 do
+                task.wait(0.1)
             end
 
-            local delaySeconds = 2
-            if not okStart or response == false then
-                -- If the server rejects an attempt (including throttling),
-                -- slow down rather than flooding it with more requests.
-                delaySeconds = 10
-                if attempts == 1 or attempts % 5 == 0 then
-                    warn("[SatisHub] Tower portal Start rejected; retrying ONLY " ..
-                        "request_start_game after cooldown: " .. tostring(response))
+            if not finished then
+                if type(task.cancel) == "function" then
+                    pcall(task.cancel, callThread)
                 end
-            elseif attempts == 1 or attempts % 5 == 0 then
-                print("[SatisHub] Tower portal Start requested (attempt " .. attempts ..
-                    "); waiting for teleport")
+                if shouldTry() then
+                    warn("[SatisHub] Tower Start #" .. attempts ..
+                         " timed out waiting for the server; retrying after cooldown")
+                    task.wait(10)
+                end
+            else
+                local delaySeconds = 2
+                if not okStart or response == false then
+                    delaySeconds = 10
+                    warn("[SatisHub] Tower Start #" .. attempts ..
+                         " rejected/failed: " .. tostring(response) .. "; cooldown 10s")
+                else
+                    -- A successful pcall only means InvokeServer returned;
+                    -- teleport confirmation must come from OnTeleport.
+                    print("[SatisHub] Tower Start #" .. attempts ..
+                          " returned; waiting for confirmed teleport")
+                end
+                -- 2 seconds after each completed successful request, longer on
+                -- failures to avoid the game's 'requests too quickly' warning.
+                local nextAt = os.clock() + delaySeconds
+                while shouldTry() and os.clock() < nextAt do
+                    task.wait(0.15)
+                end
             end
-            -- Normally 2s between starts; 10s after a rejected response.
-            task.wait(math.max(0.1, delaySeconds - (os.clock() - startedAt)))
+        end
+        if alive() and state.autoClimbFloor and not portalTeleporting and
+           state.climbPhase == "requested" and sequenceId == climbSequenceId then
+            warn("[SatisHub] Tower portal retry loop stopped: lobby/floor changed; " ..
+                 "will resume when in the matching lobby")
         end
         busy = false
     end
@@ -5977,13 +6118,30 @@ task.spawn(function()
     end)
 
     while alive() do
+        -- Some executors/games never send TeleportState.Failed after a stalled
+        -- attempt. If still in the exact source lobby after 30s, allow another
+        -- Start attempt. This does not re-enter or reopen the tower.
+        if portalTeleporting and portalTeleportSince > 0 and
+            os.clock() - portalTeleportSince >= 30 and
+            tonumber(game.PlaceId) == tonumber(state.climbLobbyPlaceId) and
+            tostring(game.JobId or "") == tostring(state.climbLobbyJobId or "") then
+            portalTeleporting = false
+            portalTeleportSince = 0
+            warn("[SatisHub] Portal teleport not completed after 30s; resuming Start retries")
+        end
+
         -- Auto Enter Tower works on its own. If Auto Climb Floor is enabled,
         -- its sequence handles the entry instead, avoiding duplicate calls.
         local standaloneEnabled = state.autoEnterTower and not state.autoClimbFloor
-        if not standaloneEnabled then
+        if not state.autoEnterTower then
+            -- User explicitly turned the standalone option off: re-arm it.
             standaloneWasEnabled = false
             standaloneEnteredThisServer = false
             standaloneRetryAt = 0
+        elseif not standaloneEnabled then
+            -- Auto Climb took ownership. Preserve any pending/successful
+            -- standalone entry so we do not call arena_lobby_enter twice.
+            standaloneWasEnabled = false
         else
             if not standaloneWasEnabled then
                 standaloneWasEnabled = true
@@ -5996,23 +6154,30 @@ task.spawn(function()
                     local ok, response = enterHalloweenTower()
                     if not alive() then return end
                     standaloneBusy = false
-                    if not state.autoEnterTower or state.autoClimbFloor then return end
-                    if not ok or response == false then
+                    -- Track the reply even if Auto Climb was enabled while
+                    -- this request was waiting: it must reuse the entry.
+                    if ok and response ~= false then
+                        standaloneEnteredThisServer = true
+                        print("[SatisHub] Auto Enter Tower acknowledged")
+                    elseif state.autoEnterTower then
                         standaloneRetryAt = os.clock() + 25
                         warn("[SatisHub] Auto Enter Tower failed: " .. tostring(response))
-                    else
-                        standaloneEnteredThisServer = true
-                        print("[SatisHub] Auto Enter Tower requested")
                     end
                 end)
             end
         end
 
+        -- One ordered setup for every floor. The old flow issued
+        -- open_arena_portal immediately after arena_lobby_enter returned;
+        -- the tower may still be loading at that moment. It also wrote the
+        -- same saved phase for entry, portal creation and Start retries.
+        -- Keep the three phases distinct so we never skip a slow entry.
         if not state.autoClimbFloor then
             climbSequenceId = climbSequenceId + 1
+            portalTeleporting = false
+            portalTeleportSince = 0
             busy = false
             lastFloor = nil
-            retryAt = 0
         else
             local floor = math.max(1, math.floor(tonumber(state.climbFloor) or 2))
             local box = env.SatisHubClimbUI and env.SatisHubClimbUI.floorBox
@@ -6023,78 +6188,176 @@ task.spawn(function()
             local phase = tostring(state.climbPhase or "idle")
             local origin = tonumber(state.climbLobbyPlaceId) or 0
             local here = tonumber(game.PlaceId) or 0
+            local job = tostring(game.JobId or "")
+            local sameLobby = origin == here and job == tostring(state.climbLobbyJobId or "")
+
+            -- Called only for a new floor, or after a resumed entry across a
+            -- script reload. It NEVER calls arena_lobby_enter or
+            -- open_arena_portal repeatedly on a timer.
+            local function setupFloor(id, targetFloor, freshEntry)
+                local function stillCurrent(expected)
+                    return alive() and state.autoClimbFloor and
+                        id == climbSequenceId and
+                        math.max(1, math.floor(tonumber(state.climbFloor) or 2)) == targetFloor and
+                        (not expected or state.climbPhase == expected)
+                end
+                local function failStep(step, reason)
+                    if not stillCurrent() then return end
+                    state.climbPhase = "error"
+                    saveSettings()
+                    busy = false
+                    warn("[SatisHub] Tower floor " .. targetFloor .. ": " .. step ..
+                        " failed: " .. tostring(reason) ..
+                        ". No automatic retry of Enter/Open. Toggle Auto Climb Floor OFF/ON to retry.")
+                end
+
+                if freshEntry and standaloneBusy then
+                    print("[SatisHub] Tower: waiting for an existing Auto Enter request; no duplicates")
+                    local untilAt = os.clock() + 35
+                    while stillCurrent("entering") and standaloneBusy and os.clock() < untilAt do
+                        task.wait(0.25)
+                    end
+                    if not stillCurrent("entering") then busy = false; return end
+                    if standaloneBusy or not standaloneEnteredThisServer then
+                        failStep("arena_lobby_enter", "previous Auto Enter not confirmed")
+                        return
+                    end
+                end
+                local entryWasSent = freshEntry and not standaloneEnteredThisServer
+                if entryWasSent then
+                    print("[SatisHub] Tower floor " .. targetFloor .. ": entering tower (one request)")
+                    -- An InvokeServer may yield while the tower initializes.
+                    -- Wait for the reply, with a watchdog so the script cannot
+                    -- stay stuck forever. A timeout does NOT send it again.
+                    local done, okEnter, response = false, false, nil
+                    task.spawn(function()
+                        okEnter, response = enterHalloweenTower()
+                        done = true
+                    end)
+                    local deadline = os.clock() + 35
+                    while stillCurrent("entering") and not done and os.clock() < deadline do
+                        task.wait(0.25)
+                    end
+                    if not stillCurrent("entering") then busy = false; return end
+                    if not done then
+                        failStep("arena_lobby_enter", "no server reply within 35 seconds")
+                        return
+                    end
+                    if not okEnter or response == false then
+                        failStep("arena_lobby_enter", response)
+                        return
+                    end
+                    print("[SatisHub] Tower floor " .. targetFloor ..
+                        ": entry acknowledged; letting the tower finish loading")
+                elseif freshEntry then
+                    print("[SatisHub] Tower: standalone Auto Enter already succeeded; not sending Enter twice")
+                else
+                    print("[SatisHub] Tower: continuing earlier entry without sending Enter again")
+                end
+
+                -- Give Roblox time to finish loading the tower after the
+                -- response. The post-reply delay is longer for slow entries;
+                -- if resuming after a reload, use the saved entry timestamp.
+                local entryDelay = 7
+                local startedAt = tonumber(state.climbEntryStartedAt) or os.time()
+                local remaining = freshEntry and entryDelay or
+                    math.max(3, entryDelay - (os.time() - startedAt))
+                local readyAt = os.clock() + remaining
+                while stillCurrent("entering") and os.clock() < readyAt do
+                    task.wait(0.2)
+                end
+                if not stillCurrent("entering") then busy = false; return end
+
+                -- Portal setup is a second, independent one-shot request.
+                state.climbPhase = "opening"
+                saveSettings()
+                print("[SatisHub] Tower floor " .. targetFloor .. ": opening portal (one request)")
+                local openDone, okPortal, portalResponse = false, false, nil
+                task.spawn(function()
+                    okPortal, portalResponse = invokeRet("open_arena_portal", {
+                        difficulty = "Hard", mode = "climb", floor = targetFloor
+                    })
+                    openDone = true
+                end)
+                local openDeadline = os.clock() + 25
+                while stillCurrent("opening") and not openDone and os.clock() < openDeadline do
+                    task.wait(0.25)
+                end
+                if not stillCurrent("opening") then busy = false; return end
+                if not openDone then
+                    failStep("open_arena_portal", "no server reply within 25 seconds")
+                    return
+                end
+                if not okPortal or portalResponse == false then
+                    failStep("open_arena_portal", portalResponse)
+                    return
+                end
+
+                -- Only NOW is the portal ready for Start requests. On a
+                -- script reload, this distinct checkpoint resumes Start only.
+                state.climbPhase = "requested"
+                saveSettings()
+                print("[SatisHub] Tower: portal requested; waiting 3s before Start")
+                local portalReadyAt = os.clock() + 3
+                while stillCurrent("requested") and os.clock() < portalReadyAt do
+                    task.wait(0.2)
+                end
+                if not stillCurrent("requested") then busy = false; return end
+                retryPortalStart(targetFloor, tonumber(state.climbLobbyPlaceId) or 0,
+                    tostring(state.climbLobbyJobId or ""), id)
+            end
+
             if phase == "idle" and (origin == 0 or here == origin)
-                and not busy and not matchEnding and not portalTeleporting and
-                os.clock() >= retryAt then
+                and not busy and not matchEnding and not portalTeleporting then
                 busy = true
                 climbSequenceId = climbSequenceId + 1
-                local currentSequenceId = climbSequenceId
-                local sourcePlace = here
-                local sourceJob = tostring(game.JobId or "")
-                state.climbLobbyPlaceId = sourcePlace
-                state.climbLobbyJobId = sourceJob
+                local id = climbSequenceId
+                state.climbHomePlaceId = here
+                state.climbLobbyPlaceId = here
+                state.climbLobbyJobId = job
+                state.climbPhase = "entering"
+                state.climbEntryStartedAt = os.time()
+                saveSettings()
+                task.spawn(function()
+                    setupFloor(id, floor, true)
+                end)
+
+            elseif phase == "entering" and not busy and not matchEnding and
+                not portalTeleporting and sameLobby then
+                -- Saved during tower entry and the script was reloaded.
+                -- Never issue a second arena_lobby_enter for that floor.
+                busy = true
+                climbSequenceId = climbSequenceId + 1
+                local id = climbSequenceId
+                task.spawn(function()
+                    setupFloor(id, floor, false)
+                end)
+
+            elseif phase == "opening" and not busy and not matchEnding and
+                not portalTeleporting and sameLobby then
+                -- We already attempted Open. On script reload, do not send
+                -- it a second time: attempt Start, or let the user re-arm.
+                busy = true
+                climbSequenceId = climbSequenceId + 1
+                local id = climbSequenceId
                 state.climbPhase = "requested"
                 saveSettings()
                 task.spawn(function()
-                    local function rejectStep(step, reason)
-                        if not alive() or not state.autoClimbFloor then return end
+                    task.wait(3)
+                    if alive() and state.climbPhase == "requested" and id == climbSequenceId then
+                        retryPortalStart(floor, here, job, id)
+                    else
                         busy = false
-                        -- Do not retry arena_lobby_enter or open_arena_portal
-                        -- on a timer: the user requested those exactly once.
-                        -- Turn Auto Climb Floor OFF, then ON to try setup again.
-                        state.climbPhase = "error"
-                        saveSettings()
-                        warn("[SatisHub] Halloween climb: " .. step .. " failed on floor " .. floor .. ": " .. tostring(reason) .. ". Toggle Auto Climb Floor OFF/ON to retry the one-time setup.")
                     end
-
-                    -- 1. Enter the arena lobby first. Do not silently skip a
-                    -- failed step or open the portal in an incorrect state.
-                    local okEnter, enterResponse = enterHalloweenTower()
-                    if not alive() or not state.autoClimbFloor or
-                        state.climbPhase ~= "requested" then return end
-                    if not okEnter or enterResponse == false then
-                        rejectStep("arena_lobby_enter", enterResponse)
-                        return
-                    end
-                    print("[SatisHub] Halloween climb: entered tower; opening floor " .. floor)
-
-                    -- 2. Open the selected Hard / climb floor.
-                    local okPortal, portalResponse = invokeRet("open_arena_portal", {
-                        difficulty = "Hard", mode = "climb", floor = floor
-                    })
-                    if not alive() or not state.autoClimbFloor or
-                        state.climbPhase ~= "requested" then return end
-                    if not okPortal or portalResponse == false then
-                        rejectStep("open_arena_portal", portalResponse)
-                        return
-                    end
-
-                    -- 3. After the floor portal opens, wait 1 second, then
-                    -- press the exact request_start_game remote every 2 seconds until teleport actually begins.
-                    task.wait(1)
-                    if not alive() or not state.autoClimbFloor or
-                        currentSequenceId ~= climbSequenceId then
-                        busy = false
-                        return
-                    end
-                    retryPortalStart(floor, sourcePlace, sourceJob, currentSequenceId)
-                    -- Keep climbPhase='requested' while teleporting. The next
-                    -- server changes it to 'in_run', preventing double entries.
                 end)
-            elseif phase == "requested" and not busy and not matchEnding and
-                not portalTeleporting and tonumber(game.PlaceId) == origin and
-                tostring(game.JobId or "") == tostring(state.climbLobbyJobId or "") then
-                -- If a teleport failed, or the script was reloaded in the
-                -- portal lobby, resume pressing Start without re-entering the
-                -- tower and without changing the saved floor.
+
+            elseif phase == "requested" and not busy and not portalTeleporting and sameLobby then
+                -- Recover an interrupted Start loop without repeating Enter/Open.
                 busy = true
                 climbSequenceId = climbSequenceId + 1
-                local resumeSequence = climbSequenceId
-                local resumeFloor = floor
-                local resumePlace = here
-                local resumeJob = tostring(game.JobId or "")
+                local id = climbSequenceId
                 task.spawn(function()
-                    retryPortalStart(resumeFloor, resumePlace, resumeJob, resumeSequence)
+                    retryPortalStart(floor, here, job, id)
                 end)
             end
         end
