@@ -70,7 +70,7 @@ local state = {
 	randomPlace = false,
 	placeRadius = "15",
 	unitIds = "",
-	transparent = true,
+	transparent = false,
 	autoUpgrade = false,
 	autoExecTeleport = true,
 	cardOption = "2",
@@ -486,13 +486,22 @@ end)
 
 -- ===== Look =====
 -- Black background (changeable in Settings), grey controls, RGB borders. Green only means "ON".
-local ON_COLOR = Color3.fromRGB(32, 104, 79)
+local ON_COLOR = Color3.fromRGB(35, 105, 75)
 local ERROR_COLOR = Color3.fromRGB(240, 70, 70)
-local OFF_STROKE = Color3.fromRGB(65, 68, 72)
+local OFF_STROKE = Color3.fromRGB(75, 75, 85)
 local DEFAULT_THEME = Color3.fromRGB(8, 8, 8)
 local WHITE = Color3.new(1, 1, 1)
 
-local RAINBOW = ColorSequence.new(Color3.fromRGB(105, 170, 150))
+-- RGB palette (first and last colors match so the rotation loops smoothly)
+local RAINBOW = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+	ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
+	ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255)),
+	ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
+	ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
+})
 
 local currentTheme = DEFAULT_THEME
 do
@@ -591,20 +600,36 @@ local function corner(inst, r)
 	Instance.new("UICorner", inst).CornerRadius = UDim.new(0, r or 6)
 end
 
--- Static, subtle borders; no animated gradients.
+local rgbGradients = {} -- every RGB border registers here and is rotated by one loop
+
 local function addRgbStroke(inst, thickness)
 	local stroke = Instance.new("UIStroke")
-	stroke.Color = OFF_STROKE
+	stroke.Color = WHITE
 	stroke.Thickness = 1
-	stroke.Transparency = 0.35
 	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	stroke.Parent = inst
 	local grad = Instance.new("UIGradient")
-	grad.Color = RAINBOW
-	grad.Enabled = false
+	grad.Color = ColorSequence.new(WHITE)
 	grad.Parent = stroke
+	rgbGradients[#rgbGradients + 1] = grad
 	return stroke, grad
 end
+
+task.spawn(function()
+	local rot = 0
+	while alive() do
+		local dt = RunService.RenderStepped:Wait()
+		rot = (rot + dt * 90) % 360
+		for i = #rgbGradients, 1, -1 do
+			local g = rgbGradients[i]
+			if g.Parent then
+				g.Rotation = rot
+			else
+				table.remove(rgbGradients, i)
+			end
+		end
+	end
+end)
 
 -- ===== STARTUP NOTICE =====
 -- The user has to click "Understood" before the script goes on.
@@ -700,7 +725,7 @@ frame.ClipsDescendants = true
 frame.Visible = false -- shown after the loading screen
 frame.Parent = gui
 corner(frame, 14)
--- No outer border on the main menu.
+addRgbStroke(frame, 3)
 
 local frameLayout = Instance.new("UIListLayout")
 frameLayout.SortOrder = Enum.SortOrder.LayoutOrder
@@ -752,12 +777,12 @@ end
 -- Transparent background option (buttons stay solid so they remain easy to read)
 local function refreshTransparency()
 	local t = state.transparent
-	frame.BackgroundTransparency = t and 1 or 0
+	frame.BackgroundTransparency = 1
 	if header then
-		header.BackgroundTransparency = t and 1 or 0
+		header.BackgroundTransparency = 1
 	end
 	if userBar then
-		userBar.BackgroundTransparency = t and 1 or 0
+		userBar.BackgroundTransparency = t and 0.5 or 0
 	end
 	for _, o in ipairs(fields) do
 		o.BackgroundTransparency = t and 0.4 or 0
@@ -772,7 +797,7 @@ local function makePage(parentObj, order)
 	p.LayoutOrder = order or 0
 	p.Parent = parentObj
 	local l = Instance.new("UIListLayout")
-	l.Padding = UDim.new(0, 4)
+	l.Padding = UDim.new(0, 6)
 	l.SortOrder = Enum.SortOrder.LayoutOrder
 	l.HorizontalAlignment = Enum.HorizontalAlignment.Center
 	l.Parent = p
@@ -786,7 +811,7 @@ end
 -- Flat button with a thin border. rgb = true gives it an RGB border (used by toggles when ON).
 local function makeButton(parentObj, text, order, rgb)
 	local b = Instance.new("TextButton")
-	b.Size = UDim2.new(1, -20, 0, 28)
+	b.Size = UDim2.new(1, -20, 0, 27)
 	b.BackgroundColor3 = btnColor()
 	b.Text = text
 	b.TextColor3 = WHITE
@@ -806,7 +831,7 @@ local function makeButton(parentObj, text, order, rgb)
 	else
 		stroke = Instance.new("UIStroke")
 		stroke.Color = OFF_STROKE
-		stroke.Thickness = 1
+		stroke.Thickness = 1.5
 		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 		stroke.Parent = b
 		plainButtons[#plainButtons + 1] = b
@@ -834,10 +859,10 @@ local function makeToggle(parentObj, name, order, onChange, initial)
 	local b, stroke, grad = makeButton(parentObj, name .. ": OFF", order, true)
 
 	local function paint()
-		b.Text = name .. (on and "  ·  ON" or "  ·  OFF")
+		b.Text = name .. (on and ": ON" or ": OFF")
 		b.BackgroundColor3 = on and ON_COLOR or btnColor()
-		stroke.Color = on and Color3.fromRGB(105, 170, 150) or OFF_STROKE
-		grad.Enabled = false
+		stroke.Color = on and WHITE or OFF_STROKE
+		grad.Enabled = on
 	end
 	toggleRefreshers[#toggleRefreshers + 1] = paint
 
@@ -885,7 +910,7 @@ local function makeTextBox(parentObj, placeholder, text)
 	corner(t, 8)
 	local st = Instance.new("UIStroke")
 	st.Color = OFF_STROKE
-	st.Thickness = 1
+	st.Thickness = 1.5
 	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	st.Parent = t
 	table.insert(fields, t)
@@ -943,9 +968,9 @@ titulo.Parent = header
 
 -- RGB title
 local titleGrad = Instance.new("UIGradient")
-titleGrad.Color = RAINBOW
+titleGrad.Color = ColorSequence.new(WHITE)
 titleGrad.Parent = titulo
-titleGrad.Enabled = false
+rgbGradients[#rgbGradients + 1] = titleGrad
 
 local minBtn = Instance.new("TextButton")
 minBtn.Size = UDim2.fromOffset(24, 24)
@@ -963,7 +988,7 @@ plainButtons[#plainButtons + 1] = minBtn
 do
 	local st = Instance.new("UIStroke")
 	st.Color = OFF_STROKE
-	st.Thickness = 1
+	st.Thickness = 1.5
 	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	st.Parent = minBtn
 end
@@ -991,10 +1016,11 @@ miniFallback.Font = Enum.Font.GothamBold
 miniFallback.TextSize = 26
 miniFallback.Parent = miniIcon
 
-local iconAsset = nil -- Minimal text icon instead of decorative photo
+local iconAsset = loadIcon()
 if iconAsset then
 	miniIcon.Image = iconAsset
-	miniFallback.Visible = false
+	miniFallback.Visible = true
+	miniIcon.ImageTransparency = 1
 end
 
 local function setMinimized(min)
@@ -1087,7 +1113,7 @@ msgKey.TextXAlignment = Enum.TextXAlignment.Center
 
 -- Tabs row
 local tabsRow = Instance.new("Frame")
-tabsRow.Size = UDim2.new(1, 0, 0, 66)
+tabsRow.Size = UDim2.new(1, 0, 0, 34)
 tabsRow.BackgroundTransparency = 1
 tabsRow.LayoutOrder = 2
 tabsRow.Visible = false
@@ -1099,10 +1125,9 @@ tabsPad.PaddingRight = UDim.new(0, 10)
 tabsPad.PaddingTop = UDim.new(0, 6)
 tabsPad.Parent = tabsRow
 
-local tabsLayout = Instance.new("UIGridLayout")
-tabsLayout.CellSize = UDim2.new(1/3, -4, 0, 26)
-tabsLayout.CellPadding = UDim2.fromOffset(6, 4)
-tabsLayout.FillDirectionMaxCells = 3
+local tabsLayout = Instance.new("UIListLayout")
+tabsLayout.FillDirection = Enum.FillDirection.Horizontal
+tabsLayout.Padding = UDim.new(0, 6)
 tabsLayout.SortOrder = Enum.SortOrder.LayoutOrder
 tabsLayout.Parent = tabsRow
 
@@ -1129,17 +1154,15 @@ end
 
 local tabMain = makeTab("Main", 1, "main")
 local tabPlayer = makeTab("Player", 2, "player")
-local tabSummer = makeTab("Summer Event", 3, "summer")
-local tabDemon = makeTab("Demon Event", 4, "demon")
-local tabSettings = makeTab("Settings", 5, "settings")
-local tabAbout = makeTab("About", 6, "about")
+local tabSettings = makeTab("Settings", 3, "settings")
+local tabAbout = makeTab("About", 4, "about")
 
 refreshTabs = function()
 	for key, info in pairs(tabInfo) do
 		local active = (key == activeTab)
 		info.btn.BackgroundColor3 = currentTheme:Lerp(WHITE, active and 0.22 or 0.08)
 		info.btn.TextColor3 = active and WHITE or Color3.fromRGB(170, 170, 175)
-		info.grad.Enabled = false
+		info.grad.Enabled = active
 		info.stroke.Color = active and WHITE or OFF_STROKE
 	end
 end
@@ -1210,13 +1233,7 @@ makeToggle(mainPage, "FPS BOOST", 7, function(v)
 	end)
 end)
 
-local summerPage = makePage(body, 7)
-summerPage.Visible = false
-local demonPage = makePage(body, 8)
-demonPage.Visible = false
-makeLabel(demonPage, "Auto Day Stage — unavailable", 1)
-
-makeToggle(summerPage, "Auto Join Event", 1, function(v)
+makeToggle(mainPage, "Auto Join Event", 8, function(v)
 	state.autoJoinEvent = v
 end, state.autoJoinEvent)
 
@@ -1509,7 +1526,7 @@ plainButtons[#plainButtons + 1] = gameCloseBtn
 for _, b in ipairs({ gameBackBtn, gameCloseBtn }) do
 	local st = Instance.new("UIStroke")
 	st.Color = OFF_STROKE
-	st.Thickness = 1
+	st.Thickness = 1.5
 	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	st.Parent = b
 end
@@ -1575,7 +1592,7 @@ local function gameButton(parentObj, text, size, position, color)
 	corner(b, 8)
 	local st = Instance.new("UIStroke")
 	st.Color = OFF_STROKE
-	st.Thickness = 1
+	st.Thickness = 1.5
 	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	st.Parent = b
 	return b
@@ -2273,7 +2290,7 @@ local function startTicTacToe()
 		corner(b, 8)
 		local st = Instance.new("UIStroke")
 		st.Color = Color3.fromRGB(70, 75, 90)
-		st.Thickness = 1
+		st.Thickness = 1.5
 		st.Parent = b
 		cells[i] = b
 		b.MouseButton1Click:Connect(function()
@@ -2341,7 +2358,7 @@ local function openGameMenu()
 		corner(b, 8)
 		local st = Instance.new("UIStroke")
 		st.Color = OFF_STROKE
-		st.Thickness = 1
+		st.Thickness = 1.5
 		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 		st.Parent = b
 		b.MouseButton1Click:Connect(function()
@@ -2494,8 +2511,6 @@ local function showTab(name)
 	playerPage.Visible = (name == "player")
 	settingsPage.Visible = (name == "settings")
 	aboutPage.Visible = (name == "about")
-	summerPage.Visible = (name == "summer")
-	demonPage.Visible = (name == "demon")
 	refreshTabs()
 end
 
@@ -2507,12 +2522,6 @@ tabPlayer.MouseButton1Click:Connect(function()
 end)
 tabSettings.MouseButton1Click:Connect(function()
 	showTab("settings")
-end)
-tabSummer.MouseButton1Click:Connect(function()
-	showTab("summer")
-end)
-tabDemon.MouseButton1Click:Connect(function()
-	showTab("demon")
 end)
 tabAbout.MouseButton1Click:Connect(function()
 	showTab("about")
@@ -3367,14 +3376,13 @@ task.spawn(function()
 
 	local fill = Instance.new("Frame")
 	fill.Size = UDim2.fromScale(0, 1)
-	fill.BackgroundColor3 = Color3.fromRGB(105, 170, 150)
+	fill.BackgroundColor3 = WHITE
 	fill.BorderSizePixel = 0
 	fill.Parent = track
 
 	local fillGrad = Instance.new("UIGradient")
 	fillGrad.Color = RAINBOW
 	fillGrad.Parent = fill
-	fillGrad.Enabled = false
 	corner(fill, 4)
 
 	local status = line("Loading...", 5, 11, Color3.fromRGB(150, 155, 170), Enum.Font.Gotham)
