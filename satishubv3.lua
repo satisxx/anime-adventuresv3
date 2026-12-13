@@ -94,7 +94,6 @@ local state = {
     dailyJoinPending = false,
     dailyLockUntil = 0,
 	randomPlace = false,
-    clickPlaceUnits = false, -- manual click placement, off by default
 	placeRadius = "15",
 	unitIds = "",
 	transparent = false,
@@ -109,7 +108,8 @@ local state = {
     keyValidUntil = 0,
     keyAuthVersion = "",
     earlyNoticeSeen = false,
-    welcomeChangelogSeen = false, -- show the concise update table once on manual launch
+    welcomeChangelogSeen = false, -- legacy initial changelog flag
+    welcomeChristmasShown = false, -- 2026 Christmas welcome panel shown once per user
     christmasThemeInitialized = false, -- switch to seasonal theme once; honor choices afterward
 	rgbEnabled = false,
 	themeColor = "",
@@ -341,7 +341,7 @@ end
 
 -- ===== Auto execute on teleport / server change =====
 -- Unique marker used to detect whether the saved satishub.lua is this updated version.
-local SCRIPT_BUILD = "SatisHub-V3.9.28-Christmas-2s-Portal"
+local SCRIPT_BUILD = "SatisHub-V3.9.31-Christmas-Snow-Fix"
 -- Option A: put your raw script URL here (GitHub raw, pastebin raw, etc.)
    local SCRIPT_URL = "https://raw.githubusercontent.com/satisxx/anime-adventuresv3/main/satishubv3.lua"
 -- Option B (if URL is empty): save this script in your executor's workspace folder.
@@ -1107,20 +1107,28 @@ task.spawn(function()
     end
 end)
 
--- ===== What's New: one-time compact table shown after authentication/loading =====
--- This replaces the old lengthy first-run disclaimer. Mark it as seen only
--- when Continue is clicked; saveSettings persists across server changes.
+-- ===== What's New: seasonal first-launch card (static decorations, no extra render loop) =====
+-- This welcome panel deliberately uses a Christmas palette independent of the
+-- user's selected main theme. Only drawn once per installation of this update.
 env.SatisHubStartupFinished = false
 env.SatisHubWhatsNewOpen = false
 function env.SatisHubShowWhatsNewOnce()
-    if state.welcomeChangelogSeen or env.SatisHubWhatsNewOpen or not alive() then return end
+    if state.welcomeChristmasShown or env.SatisHubWhatsNewOpen or not alive() then return end
     env.SatisHubWhatsNewOpen = true
+
+    local EVERGREEN = Color3.fromRGB(14, 56, 42)
+    local DEEP_GREEN = Color3.fromRGB(13, 30, 27)
+    local MISTLETOE = Color3.fromRGB(40, 105, 76)
+    local HOLIDAY_RED = Color3.fromRGB(194, 54, 68)
+    local GOLD = Color3.fromRGB(238, 204, 139)
+    local SNOW = Color3.fromRGB(250, 252, 248)
+    local SOFT_WHITE = Color3.fromRGB(215, 231, 220)
 
     local overlay = Instance.new("Frame")
     overlay.Name = "SatisHubWhatsNew"
     overlay.Size = UDim2.fromScale(1, 1)
-    overlay.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-    overlay.BackgroundTransparency = 0.30
+    overlay.BackgroundColor3 = Color3.fromRGB(2, 10, 9)
+    overlay.BackgroundTransparency = 0.25
     overlay.BorderSizePixel = 0
     overlay.Active = true
     overlay.ZIndex = 100
@@ -1130,70 +1138,148 @@ function env.SatisHubShowWhatsNewOnce()
     card.Name = "WhatsNewCard"
     card.AnchorPoint = Vector2.new(0.5, 0.5)
     card.Position = UDim2.fromScale(0.5, 0.5)
-    card.Size = UDim2.new(0.90, 0, 0.82, 0)
-    card.BackgroundColor3 = currentPalette.panel
+    card.Size = UDim2.new(0.92, 0, 0.84, 0)
+    card.BackgroundColor3 = DEEP_GREEN
     card.BorderSizePixel = 0
+    card.ClipsDescendants = true
     card.ZIndex = 101
     card.Parent = overlay
-    corner(card, 12)
+    corner(card, 14)
+
     local constraint = Instance.new("UISizeConstraint")
-    constraint.MaxSize = Vector2.new(560, 480)
+    constraint.MaxSize = Vector2.new(560, 500)
     constraint.Parent = card
+
+    local cardGradient = Instance.new("UIGradient")
+    cardGradient.Rotation = 90
+    cardGradient.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 46, 38)),
+        ColorSequenceKeypoint.new(0.55, Color3.fromRGB(16, 29, 29)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(25, 30, 29))
+    })
+    cardGradient.Parent = card
+
     local outline = Instance.new("UIStroke")
-    outline.Color = currentPalette.accent
-    outline.Thickness = 1
-    outline.Transparency = 0.30
+    outline.Color = GOLD
+    outline.Thickness = 1.4
+    outline.Transparency = 0.24
     outline.Parent = card
 
-    local title = Instance.new("TextLabel")
-    title.Name = "WhatsNewTitle"
-    title.Position = UDim2.fromOffset(18, 14)
-    title.Size = UDim2.new(1, -36, 0, 28)
-    title.BackgroundTransparency = 1
-    title.Text = "WHAT'S NEW"
-    title.TextColor3 = WHITE
-    title.TextSize = 21
-    title.Font = Enum.Font.GothamBold
-    title.TextXAlignment = Enum.TextXAlignment.Left
-    title.ZIndex = 102
-    title.Parent = card
+    local header = Instance.new("Frame")
+    header.Name = "ChristmasHeader"
+    header.Size = UDim2.new(1, 0, 0, 93)
+    header.BackgroundColor3 = EVERGREEN
+    header.BorderSizePixel = 0
+    header.ZIndex = 102
+    header.Parent = card
 
-    local subtitle = Instance.new("TextLabel")
-    subtitle.Position = UDim2.fromOffset(18, 43)
-    subtitle.Size = UDim2.new(1, -36, 0, 19)
-    subtitle.BackgroundTransparency = 1
-    subtitle.Text = "SatisHub updates since the original version"
-    subtitle.TextColor3 = currentPalette.muted
-    subtitle.TextSize = 11
-    subtitle.Font = Enum.Font.Gotham
-    subtitle.TextXAlignment = Enum.TextXAlignment.Left
-    subtitle.TextTruncate = Enum.TextTruncate.AtEnd
-    subtitle.ZIndex = 102
-    subtitle.Parent = card
+    local headerGradient = Instance.new("UIGradient")
+    headerGradient.Rotation = 0
+    headerGradient.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(17, 93, 62)),
+        ColorSequenceKeypoint.new(0.73, Color3.fromRGB(20, 72, 53)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(100, 34, 45))
+    })
+    headerGradient.Parent = header
 
-    local rule = Instance.new("Frame")
-    rule.Position = UDim2.fromOffset(18, 71)
-    rule.Size = UDim2.new(1, -36, 0, 1)
-    rule.BackgroundColor3 = currentPalette.accent
-    rule.BackgroundTransparency = 0.55
-    rule.BorderSizePixel = 0
-    rule.ZIndex = 102
-    rule.Parent = card
+    local function textLabel(parentObj, name, text, pos, size, font, fontSize, color, z)
+        local label = Instance.new("TextLabel")
+        label.Name = name
+        label.Position = pos
+        label.Size = size
+        label.BackgroundTransparency = 1
+        label.Text = text
+        label.TextColor3 = color
+        label.Font = font
+        label.TextSize = fontSize
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.TextYAlignment = Enum.TextYAlignment.Center
+        label.TextTruncate = Enum.TextTruncate.AtEnd
+        label.ZIndex = z
+        label.Parent = parentObj
+        return label
+    end
+
+    local eyebrow = textLabel(header, "HolidayEyebrow", "CHRISTMAS UPDATE  /  2026",
+        UDim2.fromOffset(22, 11), UDim2.new(1, -104, 0, 17),
+        Enum.Font.GothamBold, 10, GOLD, 103)
+    eyebrow.TextTransparency = 0.03
+
+    textLabel(header, "WhatsNewTitle", "WHAT'S NEW",
+        UDim2.fromOffset(22, 29), UDim2.new(1, -100, 0, 34),
+        Enum.Font.GothamBold, 23, SNOW, 103)
+
+    textLabel(header, "HolidaySubtitle", "A festive look. The same tools, refined.",
+        UDim2.fromOffset(22, 63), UDim2.new(1, -70, 0, 17),
+        Enum.Font.Gotham, 11, SOFT_WHITE, 103)
+
+    -- Lightweight drawn snowflakes: decorative Frames, not emojis or animated loops.
+    local function snowflake(x, y, d, alpha)
+        local holder = Instance.new("Frame")
+        holder.Name = "ChristmasSnowflake"
+        holder.AnchorPoint = Vector2.new(0.5, 0.5)
+        holder.Position = UDim2.new(x, 0, 0, y)
+        holder.Size = UDim2.fromOffset(d, d)
+        holder.BackgroundTransparency = 1
+        holder.ZIndex = 104
+        holder.Parent = header
+        for _, angle in ipairs({0, 60, 120}) do
+            local arm = Instance.new("Frame")
+            arm.AnchorPoint = Vector2.new(0.5, 0.5)
+            arm.Position = UDim2.fromScale(0.5, 0.5)
+            arm.Size = UDim2.new(0, 1.5, 0.82, 0)
+            arm.Rotation = angle
+            arm.BackgroundColor3 = SNOW
+            arm.BackgroundTransparency = alpha
+            arm.BorderSizePixel = 0
+            arm.ZIndex = 104
+            arm.Parent = holder
+        end
+    end
+    snowflake(0.91, 29, 25, 0.04)
+    snowflake(0.83, 69, 13, 0.48)
+    snowflake(0.975, 77, 9, 0.55)
+
+    -- A small drift of snow along the bottom of the holiday header.
+    for i, spec in ipairs({
+        {0.01, 15, 5}, {0.075, 24, 8}, {0.22, 18, 6},
+        {0.48, 36, 7}, {0.74, 25, 6}, {0.89, 39, 8}
+    }) do
+        local drift = Instance.new("Frame")
+        drift.Name = "SnowDrift" .. i
+        drift.Position = UDim2.new(spec[1], 0, 1, -spec[3])
+        drift.Size = UDim2.fromOffset(spec[2], spec[3] + 4)
+        drift.BackgroundColor3 = SNOW
+        drift.BackgroundTransparency = 0.20
+        drift.BorderSizePixel = 0
+        drift.ZIndex = 103
+        drift.Parent = header
+        corner(drift, 9)
+    end
+
+    textLabel(card, "SectionTitle", "THE HIGHLIGHTS",
+        UDim2.fromOffset(20, 99), UDim2.new(0.65, 0, 0, 19),
+        Enum.Font.GothamBold, 11, GOLD, 103)
+    local count = textLabel(card, "HighlightsCount", "10 UPDATES",
+        UDim2.new(0.69, 0, 0, 99), UDim2.new(0.31, -22, 0, 19),
+        Enum.Font.Gotham, 10, SOFT_WHITE, 103)
+    count.TextXAlignment = Enum.TextXAlignment.Right
 
     local tableHead = Instance.new("Frame")
-    tableHead.Position = UDim2.fromOffset(18, 80)
+    tableHead.Name = "HighlightsHeader"
+    tableHead.Position = UDim2.fromOffset(18, 124)
     tableHead.Size = UDim2.new(1, -36, 0, 28)
-    tableHead.BackgroundColor3 = currentPalette.control
+    tableHead.BackgroundColor3 = Color3.fromRGB(39, 70, 55)
     tableHead.BorderSizePixel = 0
-    tableHead.ZIndex = 102
+    tableHead.ZIndex = 103
     tableHead.Parent = card
     corner(tableHead, 6)
 
     local function cell(parentObj, content, xScale, widthScale, font, color, size, z)
         local label = Instance.new("TextLabel")
         label.BackgroundTransparency = 1
-        label.Position = UDim2.new(xScale, 8, 0, 0)
-        label.Size = UDim2.new(widthScale, -12, 1, 0)
+        label.Position = UDim2.new(xScale, 10, 0, 0)
+        label.Size = UDim2.new(widthScale, -16, 1, 0)
         label.Font = font
         label.Text = content
         label.TextColor3 = color
@@ -1205,85 +1291,121 @@ function env.SatisHubShowWhatsNewOnce()
         label.Parent = parentObj
         return label
     end
-    cell(tableHead, "MENU", 0, 0.31, Enum.Font.GothamBold, currentPalette.muted, 10, 103)
-    cell(tableHead, "UPDATES", 0.31, 0.69, Enum.Font.GothamBold, currentPalette.muted, 10, 103)
+    cell(tableHead, "MENU", 0, 0.27, Enum.Font.GothamBold, GOLD, 10, 104)
+    cell(tableHead, "WHAT CHANGED", 0.27, 0.73, Enum.Font.GothamBold, SOFT_WHITE, 10, 104)
 
     local scroller = Instance.new("ScrollingFrame")
     scroller.Name = "WhatsNewTable"
-    scroller.Position = UDim2.fromOffset(18, 113)
-    scroller.Size = UDim2.new(1, -36, 1, -176)
+    scroller.Position = UDim2.fromOffset(18, 160)
+    scroller.Size = UDim2.new(1, -36, 1, -228)
     scroller.BackgroundTransparency = 1
     scroller.BorderSizePixel = 0
     scroller.ScrollBarThickness = 3
-    scroller.ScrollBarImageColor3 = currentPalette.accent
+    scroller.ScrollBarImageColor3 = MISTLETOE
     scroller.ScrollingDirection = Enum.ScrollingDirection.Y
     scroller.AutomaticCanvasSize = Enum.AutomaticSize.Y
     scroller.CanvasSize = UDim2.fromOffset(0, 0)
-    scroller.ZIndex = 102
+    scroller.ZIndex = 103
     scroller.Parent = card
+
     local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 4)
+    layout.Padding = UDim.new(0, 5)
     layout.SortOrder = Enum.SortOrder.LayoutOrder
     layout.Parent = scroller
 
-    -- Intentionally short: these are changes made throughout this conversation,
-    -- not a complete list of every legacy option in the hub.
+    -- Intentionally short: changes introduced over the life of SatisHub.
     local highlights = {
-        {"Design", "Compact UI, refined icons, round S logo"},
-        {"Themes", "10 presets; Christmas red and green with falling snow"},
-        {"Main", "Daily Challenge, Auto Leave and unit tools"},
-        {"Summer", "Auto Join Event in its own tab"},
-        {"Demon", "Auto Day Stage and Auto Night Stage"},
-        {"Halloween", "Tower entry, auto climb, next floor"},
-        {"Placement", "Click Place Units; Location Chosen"},
-        {"Misc", "2 banners x10, Battle Pass, redeem codes"},
-        {"Settings", "Anti-AFK, auto-scan, teleport reload"},
-        {"Performance", "Lobby lag tweaks and farming stats"},
+        {"Design", "Compact interface, clean line icons, S logo"},
+        {"Themes", "Ten styles, including Christmas with snowfall"},
+        {"Main", "Daily Challenge, Auto Leave, unit tools"},
+        {"Summer", "Dedicated Summer Event controls"},
+        {"Demon", "Automatic Day and Night stages"},
+        {"Halloween", "Tower entry, floor climb and next-floor flow"},
+        {"Units", "Random placement, scans and upgrades"},
+        {"Misc", "Two x10 banners, Battle Pass, redeem codes"},
+        {"Settings", "Anti-AFK, auto-scan and teleport reload"},
+        {"Performance", "Reduced lobby scanning and farming stats"},
     }
     for i, item in ipairs(highlights) do
         local row = Instance.new("Frame")
         row.Name = "UpdateRow" .. i
-        row.Size = UDim2.new(1, -5, 0, 34)
-        row.BackgroundColor3 = currentPalette.control
-        row.BackgroundTransparency = i % 2 == 0 and 0.55 or 0.35
+        row.Size = UDim2.new(1, -5, 0, 42)
+        row.BackgroundColor3 = i % 2 == 0 and Color3.fromRGB(30, 42, 38) or Color3.fromRGB(23, 45, 37)
         row.BorderSizePixel = 0
         row.LayoutOrder = i
-        row.ZIndex = 103
+        row.ZIndex = 104
         row.Parent = scroller
-        corner(row, 5)
-        cell(row, item[1], 0, 0.31, Enum.Font.GothamBold, WHITE, 11, 104)
-        cell(row, item[2], 0.31, 0.69, Enum.Font.Gotham, currentPalette.text, 11, 104)
+        corner(row, 7)
+
+        local stripe = Instance.new("Frame")
+        stripe.Name = "SeasonStripe"
+        stripe.Size = UDim2.new(0, 3, 1, -10)
+        stripe.Position = UDim2.fromOffset(0, 5)
+        stripe.BackgroundColor3 = i % 2 == 0 and HOLIDAY_RED or MISTLETOE
+        stripe.BorderSizePixel = 0
+        stripe.ZIndex = 105
+        stripe.Parent = row
+        corner(stripe, 3)
+
+        cell(row, item[1], 0, 0.27, Enum.Font.GothamBold, GOLD, 11, 105)
+        cell(row, item[2], 0.27, 0.73, Enum.Font.Gotham, SOFT_WHITE, 11, 105)
     end
 
-    local tip = Instance.new("TextLabel")
-    tip.Position = UDim2.new(0, 18, 1, -56)
-    tip.Size = UDim2.new(0.48, 0, 0, 34)
-    tip.BackgroundTransparency = 1
-    tip.Text = "Shown once on first launch"
-    tip.TextColor3 = currentPalette.muted
-    tip.TextSize = 10
-    tip.Font = Enum.Font.Gotham
-    tip.TextXAlignment = Enum.TextXAlignment.Left
-    tip.ZIndex = 102
-    tip.Parent = card
+    local footer = Instance.new("Frame")
+    footer.Name = "HolidayFooter"
+    footer.Position = UDim2.new(0, 0, 1, -59)
+    footer.Size = UDim2.new(1, 0, 0, 59)
+    footer.BackgroundColor3 = Color3.fromRGB(12, 39, 33)
+    footer.BorderSizePixel = 0
+    footer.ZIndex = 102
+    footer.Parent = card
+    local footerLine = Instance.new("Frame")
+    footerLine.Size = UDim2.new(1, 0, 0, 1)
+    footerLine.BackgroundColor3 = GOLD
+    footerLine.BackgroundTransparency = 0.62
+    footerLine.BorderSizePixel = 0
+    footerLine.ZIndex = 103
+    footerLine.Parent = footer
+
+    local dot = Instance.new("Frame")
+    dot.Name = "HolidayStatusDot"
+    dot.Position = UDim2.fromOffset(20, 24)
+    dot.Size = UDim2.fromOffset(7, 7)
+    dot.BackgroundColor3 = Color3.fromRGB(79, 205, 132)
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 104
+    dot.Parent = footer
+    corner(dot, 5)
+
+    textLabel(footer, "OneTimeNotice", "HOLIDAY EDITION  •  SHOWN ONCE",
+        UDim2.fromOffset(34, 18), UDim2.new(0.53, -32, 0, 20),
+        Enum.Font.Gotham, 10, SOFT_WHITE, 104)
 
     local continue = Instance.new("TextButton")
     continue.Name = "WhatsNewContinue"
     continue.AnchorPoint = Vector2.new(1, 0)
-    continue.Position = UDim2.new(1, -18, 1, -54)
-    continue.Size = UDim2.new(0.42, 0, 0, 36)
-    continue.BackgroundColor3 = currentPalette.accent
-    continue.TextColor3 = WHITE
+    continue.Position = UDim2.new(1, -18, 0, 11)
+    continue.Size = UDim2.new(0.37, 0, 0, 37)
+    continue.BackgroundColor3 = HOLIDAY_RED
+    continue.TextColor3 = SNOW
     continue.Text = "Continue"
     continue.TextSize = 13
     continue.Font = Enum.Font.GothamBold
+    continue.AutoButtonColor = true
     continue.BorderSizePixel = 0
-    continue.ZIndex = 103
-    continue.Parent = card
-    corner(continue, 7)
+    continue.ZIndex = 105
+    continue.Parent = footer
+    corner(continue, 8)
+    local continueStroke = Instance.new("UIStroke")
+    continueStroke.Color = GOLD
+    continueStroke.Thickness = 1
+    continueStroke.Transparency = 0.65
+    continueStroke.Parent = continue
+
     continue.MouseButton1Click:Connect(function()
         if not alive() then return end
         state.welcomeChangelogSeen = true
+        state.welcomeChristmasShown = true
         saveSettings()
         env.SatisHubWhatsNewOpen = false
         overlay:Destroy()
@@ -1461,7 +1583,6 @@ local optionIconKinds = {
     ["Noclip"] = "noclip",
     ["Auto Enter Tower"] = "enter",
     ["Auto Climb Floor"] = "climb",
-    ["Click Place Units"] = "place",
     ["Auto Spin Special Banner x10 (gems)"] = "spin",
     ["Auto Spin Halloween Banner x10 (gems)"] = "halloween",
     ["Auto Collect Battle Pass Rewards"] = "gift",
@@ -1852,7 +1973,7 @@ do
     version.Size = UDim2.fromOffset(82, 30)
     version.Position = UDim2.new(1, -93, 0, 15)
     version.BackgroundTransparency = 1
-    version.Text = "v3.9.28"
+    version.Text = "v3.9.31"
     version.Font = Enum.Font.GothamBold
     version.TextColor3 = currentPalette.accent
     version.TextSize = 12
@@ -2094,26 +2215,6 @@ end)
 -- Keep only a reference on the current execution's env; never serialize UI instances.
 env.SatisHubClimbUI = { floorBox = climbFloorBox }
 end)()
-
--- One-shot placement mode: after the first valid world location is selected,
--- the toggle switches OFF and shows 'Location Chosen'. Further gameplay clicks
--- are ignored. Clicking the option again re-arms it for another selection.
-do
-    -- Keep these UI references scoped to avoid exceeding Lua's 200-local limit.
-    local clickPlaceButton, setClickPlaceEnabled
-    clickPlaceButton, setClickPlaceEnabled = makeToggle(halloweenPage, "Click Place Units", 4, function(v)
-        state.clickPlaceUnits = v
-        -- Restore the regular text whenever the user explicitly re-arms the mode.
-        if v and clickPlaceButton then
-            local label = clickPlaceButton:FindFirstChild("OptionName")
-            if label then label.Text = "Click Place Units" end
-        end
-        if v then
-            print("[SatisHub] Click Place Units: choose one ground location")
-        end
-    end, state.clickPlaceUnits)
-    env.SatisHubClickPlaceControl = {button = clickPlaceButton, set = setClickPlaceEnabled}
-end
 
 local setAutoCard, setRandomCard
 local _
@@ -3504,7 +3605,7 @@ local function makeText(parentObj, text, order, size, color, bold)
 	return l
 end
 
-makeText(aboutPage, "SatisHub V3.9.28", 1, 16, WHITE, true)
+makeText(aboutPage, "SatisHub V3.9.31", 1, 16, WHITE, true)
 makeText(aboutPage, "Discord: satis1x", 2, 14, Color3.fromRGB(210, 210, 220), true)
 
 local copyBtn = makeButton(aboutPage, "Copy Discord", 3)
@@ -3855,9 +3956,9 @@ refreshFullTheme = function()
     if refreshChristmasDecor then refreshChristmasDecor() end
 end
 
--- Winter decorations only exist in the Christmas preset. They are intentionally
--- lightweight: TweenService handles a small fixed number of flakes; no
--- RenderStepped loops or per-frame scans are introduced.
+-- Christmas decorations: geometric flakes drawn from UI Frames, not Unicode.
+-- This avoids the missing-glyph squares some executor fonts rendered as snow.
+-- Frame tweening stays asynchronous and pauses when the menu is hidden.
 do
     local snowLayer = Instance.new("Frame")
     snowLayer.Name = "ChristmasSnowfall"
@@ -3869,58 +3970,137 @@ do
     snowLayer.ClipsDescendants = true
     snowLayer.ZIndex = 35
     snowLayer.Visible = state.themePreset == "Christmas"
+    -- The body shell has no UIListLayout, so it can safely host the overlay.
+    -- (The outer frame DOES have UIListLayout and must not host overlays.)
     snowLayer.Parent = animeUI.shell
 
-    local decorations = {}
-    local function cap(x, y, w, h)
-        local snow = Instance.new("Frame")
-        snow.Name = "ChristmasSnowCap"
-        snow.Position = UDim2.new(x, 0, y, 0)
-        snow.Size = UDim2.fromOffset(w, h)
-        snow.BackgroundColor3 = Color3.fromRGB(247, 252, 255)
-        snow.BackgroundTransparency = 0.12
-        snow.BorderSizePixel = 0
-        snow.Active = false
-        snow.ZIndex = 36
-        snow.Parent = snowLayer
-        corner(snow, math.min(7, h))
-        decorations[#decorations + 1] = snow
+    -- Separate static header/footer layers provide snow on the whole menu border
+    -- without altering layout order or intercepting button input.
+    local function edgeLayer(parent, name)
+        local layer = Instance.new("Frame")
+        layer.Name = name
+        layer.Size = UDim2.fromScale(1, 1)
+        layer.BackgroundTransparency = 1
+        layer.BorderSizePixel = 0
+        layer.ClipsDescendants = true
+        layer.Active = false
+        layer.Visible = state.themePreset == "Christmas"
+        layer.ZIndex = 35
+        layer.Parent = parent
+        return layer
     end
-    -- Delicate accumulated snow across the top of the menu (not on buttons).
-    for i, x in ipairs({0.025, 0.19, 0.345, 0.50, 0.665, 0.82, 0.93}) do
-        cap(x, 0, 25 + (i % 3) * 9, 3 + (i % 2) * 2)
+    local headerSnowLayer = edgeLayer(header, "ChristmasHeaderSnow")
+    local footerSnowLayer = edgeLayer(userBar, "ChristmasFooterSnow")
+
+    local SNOW_WHITE = Color3.fromRGB(247, 252, 255)
+    local decorations = {}
+    local function snowCap(parentLayer, name, xs, ys, width, height, transparency)
+        local cap = Instance.new("Frame")
+        cap.Name = name
+        cap.Position = UDim2.new(xs, 0, ys, 0)
+        cap.Size = UDim2.fromOffset(width, height)
+        cap.BackgroundColor3 = SNOW_WHITE
+        cap.BackgroundTransparency = transparency or 0.12
+        cap.BorderSizePixel = 0
+        cap.Active = false
+        cap.ZIndex = 36
+        cap.Parent = parentLayer
+        corner(cap, math.min(8, height))
+        decorations[#decorations + 1] = cap
     end
 
-    local flakeSymbols = {"❄", "✧", "❄", "✦"}
-    for i = 1, 14 do
-        local flake = Instance.new("TextLabel")
+    -- Small uneven snow banks frame the edges instead of forming a row
+    -- of disconnected white rectangles across the title.
+    for i, x in ipairs({0.00, 0.075, 0.19, 0.34, 0.49, 0.635, 0.79, 0.925}) do
+        snowCap(snowLayer, "TopSnow" .. i, x, 0, 34 + (i % 3) * 11, 5 + (i % 2) * 2, 0.12)
+    end
+    -- The horizontal seam between the header and menu has a subtle snow line.
+    for i, x in ipairs({0.02, 0.245, 0.49, 0.745, 0.92}) do
+        snowCap(snowLayer, "HeaderSnow" .. i, x, 0.141, 27 + (i % 2) * 15, 3, 0.36)
+    end
+    -- Snow collects against both vertical borders, without hiding labels.
+    for i, y in ipairs({0.19, 0.335, 0.49, 0.66, 0.80}) do
+        snowCap(snowLayer, "LeftSnow" .. i, 0, y, 4 + (i % 2) * 2, 22 + (i % 3) * 7, 0.27)
+        snowCap(snowLayer, "RightSnow" .. i, 0.992, y + 0.055, 4 + (i % 2) * 2, 19 + (i % 3) * 7, 0.27)
+    end
+    for i, x in ipairs({0.00, 0.15, 0.33, 0.52, 0.72, 0.9}) do
+        snowCap(snowLayer, "BottomSnow" .. i, x, 0.991, 28 + (i % 3) * 12, 4, 0.31)
+    end
+
+    -- Header/footer now receive the same restrained accumulated-snow detail.
+    for i, x in ipairs({0.0, 0.125, 0.29, 0.46, 0.63, 0.79}) do
+        snowCap(headerSnowLayer, "HeaderTop" .. i, x, 0, 34 + (i % 3) * 12, 4 + (i % 2) * 2, 0.24)
+    end
+    for i, x in ipairs({0.0, 0.22, 0.44, 0.67, 0.87}) do
+        snowCap(headerSnowLayer, "HeaderBottom" .. i, x, 0.965, 30 + (i % 3) * 10, 3, 0.3)
+        snowCap(footerSnowLayer, "FooterBottom" .. i, x, 0.955, 33 + (i % 3) * 9, 3, 0.35)
+    end
+
+    local function createSnowflake(i)
+        local size = 21 + (i % 3) * 3
+        local flake = Instance.new("Frame")
         flake.Name = "Snowflake" .. tostring(i)
-        flake.Size = UDim2.fromOffset(15, 15)
+        flake.Size = UDim2.fromOffset(size, size)
+        flake.AnchorPoint = Vector2.new(0.5, 0.5)
         flake.BackgroundTransparency = 1
         flake.BorderSizePixel = 0
-        flake.Text = flakeSymbols[(i - 1) % #flakeSymbols + 1]
-        flake.TextColor3 = Color3.fromRGB(241, 249, 253)
-        flake.TextTransparency = 0.22 + (i % 4) * 0.09
-        flake.Font = Enum.Font.Gotham
-        flake.TextSize = 9 + (i % 4) * 2
         flake.Active = false
         flake.ZIndex = 37
+        flake.Visible = false
         flake.Parent = snowLayer
+        for _, rotation in ipairs({0, 60, 120}) do
+            local branch = Instance.new("Frame")
+            branch.Size = UDim2.fromOffset(2, math.floor(size * 0.86))
+            branch.AnchorPoint = Vector2.new(0.5, 0.5)
+            branch.Position = UDim2.fromScale(0.5, 0.5)
+            branch.Rotation = rotation
+            branch.BackgroundColor3 = SNOW_WHITE
+            branch.BackgroundTransparency = 0.16 + (i % 3) * 0.09
+            branch.BorderSizePixel = 0
+            branch.ZIndex = 38
+            branch.Parent = flake
+            corner(branch, 2)
+        end
+        local center = Instance.new("Frame")
+        center.Name = "SnowCenter"
+        center.Size = UDim2.fromOffset(4, 4)
+        center.AnchorPoint = Vector2.new(0.5, 0.5)
+        center.Position = UDim2.fromScale(0.5, 0.5)
+        center.BackgroundColor3 = SNOW_WHITE
+        center.BackgroundTransparency = 0.1
+        center.BorderSizePixel = 0
+        center.ZIndex = 39
+        center.Parent = flake
+        corner(center, 4)
+        return flake, size
+    end
+
+    -- 12 lightweight tweened flakes; no RenderStepped/Heartbeat listeners.
+    for i = 1, 12 do
+        local flake, size = createSnowflake(i)
         task.spawn(function()
-            task.wait((i - 1) * 0.38)
+            task.wait((i - 1) * 0.52)
             while alive() and snowLayer.Parent and flake.Parent do
                 if not snowLayer.Visible or not frame.Visible or state.fpsBoost then
                     flake.Visible = false
-                    task.wait(1)
+                    task.wait(0.95)
                 else
-                    local x = math.random(3, 95) / 100
-                    local drift = math.random(-12, 12) / 100
-                    local duration = math.random(65, 110) / 10
-                    flake.Position = UDim2.new(x, 0, 0, -18)
+                    -- Mostly along the edges; occasional flakes in the middle.
+                    local x
+                    if i % 4 == 0 then
+                        x = math.random(26, 74) / 100
+                    elseif i % 2 == 0 then
+                        x = math.random(80, 97) / 100
+                    else
+                        x = math.random(3, 20) / 100
+                    end
+                    local drift = math.random(-8, 8) / 100
+                    local duration = math.random(70, 105) / 10
+                    flake.Position = UDim2.new(x, 0, 0, -size)
                     flake.Visible = true
                     local tween = TweenService:Create(flake,
                         TweenInfo.new(duration, Enum.EasingStyle.Linear),
-                        {Position = UDim2.new(math.clamp(x + drift, 0.02, 0.96), 0, 1, 12)})
+                        {Position = UDim2.new(math.clamp(x + drift, 0.02, 0.98), 0, 1, size)})
                     tween:Play()
                     tween.Completed:Wait()
                     flake.Visible = false
@@ -3932,6 +4112,8 @@ do
     refreshChristmasDecor = function()
         local winter = state.themePreset == "Christmas"
         snowLayer.Visible = winter
+        headerSnowLayer.Visible = winter
+        footerSnowLayer.Visible = winter
         for _, piece in ipairs(decorations) do piece.Visible = winter end
         local subtitle = header:FindFirstChild("SatisSubtitle")
         if subtitle then
@@ -4040,7 +4222,7 @@ local function unlockMenu()
     setMinimized(true)
     -- Let the loading splash finish, then show the table on the very first
     -- authenticated manual launch. Teleport auto-execution remains unobstructed.
-    if not fromQueue and not state.welcomeChangelogSeen then
+    if not fromQueue and not state.welcomeChristmasShown then
         task.spawn(function()
             while alive() and gui.Parent and not env.SatisHubStartupFinished do
                 task.wait(0.1)
@@ -5142,7 +5324,7 @@ local function tryPlace(id, pos)
     end
     if getUnitsFolder() then
         for _ = 1, 9 do
-            if not (alive() and (state.randomPlace or state.clickPlaceUnits)) then
+            if not (alive() and state.randomPlace) then
                 return false, "Placement cancelled"
             end
             task.wait(0.13)
@@ -5181,139 +5363,6 @@ local function collectUnitIds()
     for id in pairs(learned.confirmed) do add(id) end
     table.sort(list)
     return list
-end
-
--- Halloween Event: place a small cluster around a manually selected world point.
--- Only reacts to user mouse/touch input, never to a timer. The server still
--- decides where a unit is allowed to be placed and how many can be spawned.
-do
-    local clickPlaceBusy = false
-    local MAX_UNITS_PER_CLICK = 6
-    local SPOT_TRIES_PER_UNIT = 9
-
-    local function withinScreenRect(obj, point)
-        if not obj or not obj.Visible then return false end
-        local topLeft, size = obj.AbsolutePosition, obj.AbsoluteSize
-        return point.X >= topLeft.X and point.X <= topLeft.X + size.X
-            and point.Y >= topLeft.Y and point.Y <= topLeft.Y + size.Y
-    end
-
-    local function makeClickRayParams()
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        local ignore = {}
-        local folder = getUnitsFolder()
-        if folder then ignore[#ignore + 1] = folder end
-        for _, player in ipairs(Players:GetPlayers()) do
-            if player.Character then ignore[#ignore + 1] = player.Character end
-        end
-        params.FilterDescendantsInstances = ignore
-        return params
-    end
-
-    local function runClickPlacement(screenPosition)
-        local camera = workspace.CurrentCamera
-        if not camera then return end
-        local params = makeClickRayParams()
-        local ray = camera:ScreenPointToRay(screenPosition.X, screenPosition.Y)
-        local centerHit = workspace:Raycast(ray.Origin, ray.Direction * 1400, params)
-        if not centerHit or centerHit.Normal.Y < 0.65 then
-            placeNotice("Click a flat piece of ground to place units")
-            return
-        end
-
-        local center = centerHit.Position
-        local ids = collectUnitIds()
-        if #ids == 0 then
-            -- Scan only after an actual click with no IDs; never each frame.
-            scanUnitIds(false)
-            ids = collectUnitIds()
-            if #ids == 0 then
-                placeNotice("No unit IDs found. Set Unit IDs in Main or place a unit manually first.")
-                return
-            end
-        end
-
-        local radius = math.clamp(tonumber(state.placeRadius) or 15, 5, 30)
-        local occupied = {}
-        for _, unit in ipairs(myUnits()) do
-            local point = unitGroundPosition(unit)
-            if point then occupied[#occupied + 1] = point end
-        end
-
-        local placed = 0
-        for number = 1, MAX_UNITS_PER_CLICK do
-            if not alive() or not state.clickPlaceUnits or matchEnding then break end
-            local id = pickId(ids)
-            if not id then break end
-            local chosen
-            for attempt = 1, SPOT_TRIES_PER_UNIT do
-                -- Golden-angle spiral, with the click kept as the cluster center.
-                local step = ((number - 1) * SPOT_TRIES_PER_UNIT + attempt)
-                local angle = step * 2.39996323
-                local distance = math.sqrt((attempt + number) / (SPOT_TRIES_PER_UNIT + MAX_UNITS_PER_CLICK)) * radius
-                local probe = center + Vector3.new(math.cos(angle) * distance, 55, math.sin(angle) * distance)
-                local hit = workspace:Raycast(probe, Vector3.new(0, -135, 0), params)
-                if hit and hit.Normal.Y >= 0.75 and math.abs(hit.Position.Y - center.Y) <= 7
-                    and farFrom(occupied, hit.Position, MIN_SPACING) and not isBad(hit.Position) then
-                    chosen = hit.Position
-                    break
-                end
-            end
-            if chosen then
-                -- tryPlace verifies that a unit appeared rather than assuming success.
-                local ok, reason = tryPlace(id, chosen)
-                if ok then
-                    placed = placed + 1
-                    occupied[#occupied + 1] = chosen
-                    goodSpots[#goodSpots + 1] = chosen
-                    if #goodSpots > 30 then table.remove(goodSpots, 1) end
-                else
-                    -- An invalid spot/insufficient money is not a reason to spam remotes.
-                    idRetryAfter[id] = os.clock() + 4
-                    if reason == "Placement cancelled" then break end
-                    if reason and (reason:find("Remote failed", 1, true) or reason:find("_UNITS folder", 1, true)) then
-                        placeNotice(reason)
-                        break
-                    end
-                end
-            end
-            task.wait(0.08)
-        end
-        print(("[SatisHub] Click Place: placed %d unit(s) near selected spot"):format(placed))
-        if placed == 0 then
-            placeNotice("Location selected, but no units placed; check funds, IDs and ground")
-        end
-        -- Only one location per activation. Switch OFF after trying the cluster,
-        -- so the player can use the mouse normally with no extra placements.
-        -- The label remains visible until the user clicks to select again.
-        local control = env.SatisHubClickPlaceControl
-        if alive() and state.clickPlaceUnits and control and control.set then
-            control.set(false)
-            local label = control.button and control.button:FindFirstChild("OptionName")
-            if label then label.Text = "Location Chosen" end
-            print("[SatisHub] Location Chosen. Click the option again to choose a new spot.")
-        end
-    end
-
-    UserInputService.InputBegan:Connect(function(input, processed)
-        if not (alive() and state.clickPlaceUnits) or processed or clickPlaceBusy or matchEnding then return end
-        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
-        if UserInputService:GetFocusedTextBox() then return end
-        if state.randomPlace then
-            placeNotice("Turn off Random Place Units before using Click Place Units")
-            return
-        end
-        -- Do not react to clicks on the hub or the draggable minimized icon.
-        local point = Vector2.new(input.Position.X, input.Position.Y)
-        if withinScreenRect(frame, point) or withinScreenRect(miniIcon, point) then return end
-        clickPlaceBusy = true
-        task.spawn(function()
-            local ok, err = pcall(runClickPlacement, point)
-            if not ok then warn("[SatisHub] Click Place failed: " .. tostring(err)) end
-            clickPlaceBusy = false
-        end)
-    end)
 end
 
 task.spawn(function()
@@ -5557,6 +5606,8 @@ end)
 -- Order when Auto Climb is ON:
 --   arena_lobby_enter(nil, false) -> open_arena_portal({Hard, climb, floor})
 --   -> wait one second -> request_start_game("_lobbytemplateportal2")
+-- Only request_start_game repeats while waiting. The entry and open-portal
+-- steps run ONCE per selected floor; failures require a manual re-arm.
 -- Never interpret a successful request as a completed floor: game_finished
 -- followed by a return to the original lobby is still required to advance.
 -- InvokeServer(nil, false) must be called directly: the generic invokeRet
@@ -5612,9 +5663,9 @@ task.spawn(function()
         end)
     end
 
-    -- Press this exact server-side Start action once every 2 seconds after the portal
-    -- is opened. Do not stop because InvokeServer returned: a successful
-    -- response does not prove that Roblox actually started teleporting.
+    -- REPEAT ONLY the requested Start command; tower entry and floor-opening
+    -- are never called from this loop. RemoteFunction is synchronous, so no
+    -- overlapping calls are created even when the server responds slowly.
     local function retryPortalStart(floor, sourcePlace, sourceJob, sequenceId)
         local attempts = 0
         while alive() and state.autoClimbFloor and not portalTeleporting and
@@ -5630,19 +5681,22 @@ task.spawn(function()
             if not alive() or not state.autoClimbFloor or sequenceId ~= climbSequenceId then
                 break
             end
+
+            local delaySeconds = 2
             if not okStart or response == false then
+                -- If the server rejects an attempt (including throttling),
+                -- slow down rather than flooding it with more requests.
+                delaySeconds = 10
                 if attempts == 1 or attempts % 5 == 0 then
-                    warn("[SatisHub] Tower Start retry " .. attempts ..
-                        " rejected: " .. tostring(response))
+                    warn("[SatisHub] Tower portal Start rejected; retrying ONLY " ..
+                        "request_start_game after cooldown: " .. tostring(response))
                 end
             elseif attempts == 1 or attempts % 5 == 0 then
-                print("[SatisHub] Tower Start requested (attempt " .. attempts ..
+                print("[SatisHub] Tower portal Start requested (attempt " .. attempts ..
                     "); waiting for teleport")
             end
-            -- Target a 2-second cycle measured from the start of each call.
-            -- Do not overlap InvokeServer requests if the server responds slowly.
-            -- Teleport detection and option state stop further requests.
-            task.wait(math.max(0.1, 2 - (os.clock() - startedAt)))
+            -- Normally 2s between starts; 10s after a rejected response.
+            task.wait(math.max(0.1, delaySeconds - (os.clock() - startedAt)))
         end
         busy = false
     end
@@ -5734,10 +5788,12 @@ task.spawn(function()
                     local function rejectStep(step, reason)
                         if not alive() or not state.autoClimbFloor then return end
                         busy = false
-                        state.climbPhase = "idle"
+                        -- Do not retry arena_lobby_enter or open_arena_portal
+                        -- on a timer: the user requested those exactly once.
+                        -- Turn Auto Climb Floor OFF, then ON to try setup again.
+                        state.climbPhase = "error"
                         saveSettings()
-                        retryAt = os.clock() + 25
-                        warn("[SatisHub] Halloween climb: " .. step .. " failed on floor " .. floor .. ": " .. tostring(reason))
+                        warn("[SatisHub] Halloween climb: " .. step .. " failed on floor " .. floor .. ": " .. tostring(reason) .. ". Toggle Auto Climb Floor OFF/ON to retry the one-time setup.")
                     end
 
                     -- 1. Enter the arena lobby first. Do not silently skip a
