@@ -94,6 +94,7 @@ local state = {
     dailyJoinPending = false,
     dailyLockUntil = 0,
 	randomPlace = false,
+    clickPlaceUnits = false, -- manual click placement, off by default
 	placeRadius = "15",
 	unitIds = "",
 	transparent = false,
@@ -329,7 +330,7 @@ end
 
 -- ===== Auto execute on teleport / server change =====
 -- Unique marker used to detect whether the saved satishub.lua is this updated version.
-local SCRIPT_BUILD = "SatisHub-V3.9.22-Tower-Auto-Portal"
+local SCRIPT_BUILD = "SatisHub-V3.9.23-Halloween-Click-Place"
 -- Option A: put your raw script URL here (GitHub raw, pastebin raw, etc.)
    local SCRIPT_URL = "https://raw.githubusercontent.com/satisxx/anime-adventuresv3/main/satishubv3.lua"
 -- Option B (if URL is empty): save this script in your executor's workspace folder.
@@ -1353,6 +1354,7 @@ local optionIconKinds = {
     ["Noclip"] = "noclip",
     ["Auto Enter Tower"] = "enter",
     ["Auto Climb Floor"] = "climb",
+    ["Click Place Units"] = "place",
     ["Auto Spin Special Banner x10 (gems)"] = "spin",
     ["Auto Spin Halloween Banner x10 (gems)"] = "halloween",
     ["Auto Collect Battle Pass Rewards"] = "gift",
@@ -1742,7 +1744,7 @@ do
     version.Size = UDim2.fromOffset(82, 30)
     version.Position = UDim2.new(1, -93, 0, 15)
     version.BackgroundTransparency = 1
-    version.Text = "v3.9.22"
+    version.Text = "v3.9.23"
     version.Font = Enum.Font.GothamBold
     version.TextColor3 = currentPalette.accent
     version.TextSize = 12
@@ -1984,6 +1986,15 @@ end)
 -- Keep only a reference on the current execution's env; never serialize UI instances.
 env.SatisHubClimbUI = { floorBox = climbFloorBox }
 end)()
+
+-- Place up to six units near the spot the user clicks in the game world.
+-- Uses the same learned/manual unit IDs as Random Place Units; no background loop.
+makeToggle(halloweenPage, "Click Place Units", 4, function(v)
+    state.clickPlaceUnits = v
+    if v then
+        print("[SatisHub] Click Place Units enabled: click the ground to place nearby units")
+    end
+end, state.clickPlaceUnits)
 
 local setAutoCard, setRandomCard
 local _
@@ -3374,7 +3385,7 @@ local function makeText(parentObj, text, order, size, color, bold)
 	return l
 end
 
-makeText(aboutPage, "SatisHub V3.9.22", 1, 16, WHITE, true)
+makeText(aboutPage, "SatisHub V3.9.23", 1, 16, WHITE, true)
 makeText(aboutPage, "Discord: satis1x", 2, 14, Color3.fromRGB(210, 210, 220), true)
 
 local copyBtn = makeButton(aboutPage, "Copy Discord", 3)
@@ -4910,7 +4921,7 @@ local function tryPlace(id, pos)
     end
     if getUnitsFolder() then
         for _ = 1, 9 do
-            if not (alive() and state.randomPlace) then
+            if not (alive() and (state.randomPlace or state.clickPlaceUnits)) then
                 return false, "Placement cancelled"
             end
             task.wait(0.13)
@@ -4949,6 +4960,127 @@ local function collectUnitIds()
     for id in pairs(learned.confirmed) do add(id) end
     table.sort(list)
     return list
+end
+
+-- Halloween Event: place a small cluster around a manually selected world point.
+-- Only reacts to user mouse/touch input, never to a timer. The server still
+-- decides where a unit is allowed to be placed and how many can be spawned.
+do
+    local clickPlaceBusy = false
+    local MAX_UNITS_PER_CLICK = 6
+    local SPOT_TRIES_PER_UNIT = 9
+
+    local function withinScreenRect(obj, point)
+        if not obj or not obj.Visible then return false end
+        local topLeft, size = obj.AbsolutePosition, obj.AbsoluteSize
+        return point.X >= topLeft.X and point.X <= topLeft.X + size.X
+            and point.Y >= topLeft.Y and point.Y <= topLeft.Y + size.Y
+    end
+
+    local function makeClickRayParams()
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local ignore = {}
+        local folder = getUnitsFolder()
+        if folder then ignore[#ignore + 1] = folder end
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player.Character then ignore[#ignore + 1] = player.Character end
+        end
+        params.FilterDescendantsInstances = ignore
+        return params
+    end
+
+    local function runClickPlacement(screenPosition)
+        local camera = workspace.CurrentCamera
+        if not camera then return end
+        local params = makeClickRayParams()
+        local ray = camera:ScreenPointToRay(screenPosition.X, screenPosition.Y)
+        local centerHit = workspace:Raycast(ray.Origin, ray.Direction * 1400, params)
+        if not centerHit or centerHit.Normal.Y < 0.65 then
+            placeNotice("Click a flat piece of ground to place units")
+            return
+        end
+
+        local center = centerHit.Position
+        local ids = collectUnitIds()
+        if #ids == 0 then
+            -- Scan only after an actual click with no IDs; never each frame.
+            scanUnitIds(false)
+            ids = collectUnitIds()
+            if #ids == 0 then
+                placeNotice("No unit IDs found. Set Unit IDs in Main or place a unit manually first.")
+                return
+            end
+        end
+
+        local radius = math.clamp(tonumber(state.placeRadius) or 15, 5, 30)
+        local occupied = {}
+        for _, unit in ipairs(myUnits()) do
+            local point = unitGroundPosition(unit)
+            if point then occupied[#occupied + 1] = point end
+        end
+
+        local placed = 0
+        for number = 1, MAX_UNITS_PER_CLICK do
+            if not alive() or not state.clickPlaceUnits or matchEnding then break end
+            local id = pickId(ids)
+            if not id then break end
+            local chosen
+            for attempt = 1, SPOT_TRIES_PER_UNIT do
+                -- Golden-angle spiral, with the click kept as the cluster center.
+                local step = ((number - 1) * SPOT_TRIES_PER_UNIT + attempt)
+                local angle = step * 2.39996323
+                local distance = math.sqrt((attempt + number) / (SPOT_TRIES_PER_UNIT + MAX_UNITS_PER_CLICK)) * radius
+                local probe = center + Vector3.new(math.cos(angle) * distance, 55, math.sin(angle) * distance)
+                local hit = workspace:Raycast(probe, Vector3.new(0, -135, 0), params)
+                if hit and hit.Normal.Y >= 0.75 and math.abs(hit.Position.Y - center.Y) <= 7
+                    and farFrom(occupied, hit.Position, MIN_SPACING) and not isBad(hit.Position) then
+                    chosen = hit.Position
+                    break
+                end
+            end
+            if chosen then
+                -- tryPlace verifies that a unit appeared rather than assuming success.
+                local ok, reason = tryPlace(id, chosen)
+                if ok then
+                    placed = placed + 1
+                    occupied[#occupied + 1] = chosen
+                    goodSpots[#goodSpots + 1] = chosen
+                    if #goodSpots > 30 then table.remove(goodSpots, 1) end
+                else
+                    -- An invalid spot/insufficient money is not a reason to spam remotes.
+                    idRetryAfter[id] = os.clock() + 4
+                    if reason == "Placement cancelled" then break end
+                    if reason and (reason:find("Remote failed", 1, true) or reason:find("_UNITS folder", 1, true)) then
+                        placeNotice(reason)
+                        break
+                    end
+                end
+            end
+            task.wait(0.08)
+        end
+        print(("[SatisHub] Click Place: placed %d unit(s) near selected spot"):format(placed))
+        if placed == 0 then placeNotice("No units placed; check funds, unit IDs and permitted ground") end
+    end
+
+    UserInputService.InputBegan:Connect(function(input, processed)
+        if not (alive() and state.clickPlaceUnits) or processed or clickPlaceBusy or matchEnding then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        if UserInputService:GetFocusedTextBox() then return end
+        if state.randomPlace then
+            placeNotice("Turn off Random Place Units before using Click Place Units")
+            return
+        end
+        -- Do not react to clicks on the hub or the draggable minimized icon.
+        local point = Vector2.new(input.Position.X, input.Position.Y)
+        if withinScreenRect(frame, point) or withinScreenRect(miniIcon, point) then return end
+        clickPlaceBusy = true
+        task.spawn(function()
+            local ok, err = pcall(runClickPlacement, point)
+            if not ok then warn("[SatisHub] Click Place failed: " .. tostring(err)) end
+            clickPlaceBusy = false
+        end)
+    end)
 end
 
 task.spawn(function()
