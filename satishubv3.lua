@@ -75,6 +75,7 @@ local state = {
 	autoNightStage = false,
 	autoSpinSpecialBanner10 = false,
 	autoSpinHalloweenBanner10 = false,
+    autoEnterTower = false,
     autoClimbFloor = false,
     climbFloor = 2,
     climbPhase = "idle",      -- idle -> requested -> in_run -> completed -> idle
@@ -328,7 +329,7 @@ end
 
 -- ===== Auto execute on teleport / server change =====
 -- Unique marker used to detect whether the saved satishub.lua is this updated version.
-local SCRIPT_BUILD = "SatisHub-V3.9.20-Halloween-Climb"
+local SCRIPT_BUILD = "SatisHub-V3.9.21-Tower-Auto-Portal"
 -- Option A: put your raw script URL here (GitHub raw, pastebin raw, etc.)
    local SCRIPT_URL = "https://raw.githubusercontent.com/satisxx/anime-adventuresv3/main/satishubv3.lua"
 -- Option B (if URL is empty): save this script in your executor's workspace folder.
@@ -1693,7 +1694,7 @@ do
     version.Size = UDim2.fromOffset(82, 30)
     version.Position = UDim2.new(1, -93, 0, 15)
     version.BackgroundTransparency = 1
-    version.Text = "v3.9.20"
+    version.Text = "v3.9.21"
     version.Font = Enum.Font.GothamBold
     version.TextColor3 = currentPalette.accent
     version.TextSize = 12
@@ -1884,7 +1885,13 @@ halloweenPage.Visible = false
 -- Enable this while in the lobby; a finished climb advances to the next floor
 -- only after the actual return-to-lobby server transition.
 (function()
-local climbButton, setClimbEnabled = makeToggle(halloweenPage, "Auto Climb Floor", 1, function(v)
+-- Standalone entry button; Auto Climb also enters the tower automatically,
+-- regardless of whether this separate toggle is enabled.
+makeToggle(halloweenPage, "Auto Enter Tower", 1, function(v)
+    state.autoEnterTower = v
+end, state.autoEnterTower)
+
+local climbButton, setClimbEnabled = makeToggle(halloweenPage, "Auto Climb Floor", 2, function(v)
     state.autoClimbFloor = v
     if not v then
         state.climbPhase = "idle"
@@ -1898,7 +1905,7 @@ end, state.autoClimbFloor)
 local climbFloorRow = Instance.new("Frame")
 climbFloorRow.Size = UDim2.new(1, -24, 0, 40)
 climbFloorRow.BackgroundTransparency = 1
-climbFloorRow.LayoutOrder = 2
+climbFloorRow.LayoutOrder = 3
 climbFloorRow.Parent = halloweenPage
 
 local climbFloorLabel = makeLabel(climbFloorRow, "Starting / next floor", 1)
@@ -3319,7 +3326,7 @@ local function makeText(parentObj, text, order, size, color, bold)
 	return l
 end
 
-makeText(aboutPage, "SatisHub V3.9.20", 1, 16, WHITE, true)
+makeText(aboutPage, "SatisHub V3.9.21", 1, 16, WHITE, true)
 makeText(aboutPage, "Discord: satis1x", 2, 14, Color3.fromRGB(210, 210, 220), true)
 
 local copyBtn = makeButton(aboutPage, "Copy Discord", 3)
@@ -3697,7 +3704,7 @@ local function showTab(name)
             main = {"Main", "Core automation features"},
             event = {"Summer Event", "Summer matchmaking and cards"},
             demon = {"Demon Event", "Swordsmith day / night stages"},
-            halloween = {"Halloween Event", "Auto Climb Floor"},
+            halloween = {"Halloween Event", "Tower entry and floor progression"},
             player = {"Player", "Player tools and mini games"},
             settings = {"Settings", "Customize your SatisHub"},
             misc = {"Misc", "Special banner and extras"},
@@ -5133,28 +5140,40 @@ task.spawn(function()
     end
 end)
 
--- Halloween / Auto Climb Floor.
--- Endpoint supplied by the user: open_arena_portal({difficulty="Hard", mode="climb", floor=number}).
--- A successful remote response is NOT treated as completion. We require
--- game_finished in an arena and a subsequent return to the original lobby.
--- Do not repeatedly fire a portal request while a stage is in progress.
+-- Halloween tower / Auto Climb Floor.
+-- Order when Auto Climb is ON:
+--   arena_lobby_enter(nil, false) -> open_arena_portal({Hard, climb, floor})
+--   -> wait one second -> request_start_game("_lobbytemplateportal2")
+-- Never interpret a successful request as a completed floor: game_finished
+-- followed by a return to the original lobby is still required to advance.
+-- InvokeServer(nil, false) must be called directly: the generic invokeRet
+-- wraps varargs in an array, which cannot reliably preserve a leading nil.
+local function enterHalloweenTower()
+    local remote = c2s and c2s:FindFirstChild("arena_lobby_enter")
+    if not remote or not remote:IsA("RemoteFunction") then
+        return false, "arena_lobby_enter RemoteFunction unavailable"
+    end
+    return pcall(function()
+        return remote:InvokeServer(nil, false)
+    end)
+end
+
 task.spawn(function()
     local busy = false
     local retryAt = 0
     local lastFloor = nil
-    local finished = nil
-    local completedListener = false
+    local standaloneBusy = false
+    local standaloneEnteredThisServer = false
+    local standaloneRetryAt = 0
+    local standaloneWasEnabled = false
 
     task.spawn(function()
         local eps = ReplicatedStorage:WaitForChild("endpoints", 25)
         local s2cFolder = eps and eps:WaitForChild("server_to_client", 25)
-        finished = s2cFolder and s2cFolder:WaitForChild("game_finished", 25)
+        local finished = s2cFolder and s2cFolder:WaitForChild("game_finished", 25)
         if finished and finished:IsA("RemoteEvent") then
             finished.OnClientEvent:Connect(function()
                 if not alive() or not state.autoClimbFloor then return end
-                -- An arena run may be in the same game place, but should have
-                -- a distinct server JobId after opening the portal. Never
-                -- count an unrelated game_finished from the original lobby.
                 local inArena = state.climbPhase == "in_run" or
                     (state.climbPhase == "requested" and
                      (tonumber(game.PlaceId) ~= tonumber(state.climbLobbyPlaceId) or
@@ -5167,20 +5186,49 @@ task.spawn(function()
                     print("[SatisHub] Halloween climb: floor completed; awaiting return to lobby")
                 end
             end)
-            completedListener = true
         else
             warn("[SatisHub] Halloween climb: game_finished signal missing; floor will not auto-increment")
         end
     end)
 
     while alive() do
+        -- Auto Enter Tower works on its own. If Auto Climb Floor is enabled,
+        -- its sequence handles the entry instead, avoiding duplicate calls.
+        local standaloneEnabled = state.autoEnterTower and not state.autoClimbFloor
+        if not standaloneEnabled then
+            standaloneWasEnabled = false
+            standaloneEnteredThisServer = false
+            standaloneRetryAt = 0
+        else
+            if not standaloneWasEnabled then
+                standaloneWasEnabled = true
+                standaloneEnteredThisServer = false
+            end
+            if not standaloneBusy and not standaloneEnteredThisServer and
+                not matchEnding and os.clock() >= standaloneRetryAt then
+                standaloneBusy = true
+                task.spawn(function()
+                    local ok, response = enterHalloweenTower()
+                    if not alive() then return end
+                    standaloneBusy = false
+                    if not state.autoEnterTower or state.autoClimbFloor then return end
+                    if not ok or response == false then
+                        standaloneRetryAt = os.clock() + 25
+                        warn("[SatisHub] Auto Enter Tower failed: " .. tostring(response))
+                    else
+                        standaloneEnteredThisServer = true
+                        print("[SatisHub] Auto Enter Tower requested")
+                    end
+                end)
+            end
+        end
+
         if not state.autoClimbFloor then
             busy = false
             lastFloor = nil
             retryAt = 0
         else
             local floor = math.max(1, math.floor(tonumber(state.climbFloor) or 2))
-            -- Update the floor shown on-screen after automatic progression.
             local box = env.SatisHubClimbUI and env.SatisHubClimbUI.floorBox
             if lastFloor ~= floor and box and box.Parent and not box:IsFocused() then
                 box.Text = tostring(floor)
@@ -5198,23 +5246,50 @@ task.spawn(function()
                 state.climbLobbyJobId = sourceJob
                 state.climbPhase = "requested"
                 saveSettings()
-                print("[SatisHub] Halloween climb: opening floor " .. floor)
                 task.spawn(function()
-                    local ok, response = invokeRet("open_arena_portal", {
-                        difficulty = "Hard", mode = "climb", floor = floor
-                    })
-                    if not alive() or not state.autoClimbFloor then return end
-                    busy = false
-                    if not ok or response == false then
+                    local function rejectStep(step, reason)
+                        if not alive() or not state.autoClimbFloor then return end
+                        busy = false
                         state.climbPhase = "idle"
                         saveSettings()
                         retryAt = os.clock() + 25
-                        warn("[SatisHub] Halloween climb: portal failed for floor " .. floor .. ": " .. tostring(response))
-                    else
-                        -- The server handles entry. Wait for the teleport and
-                        -- completion event, not an arbitrary time-based floor bump.
-                        print("[SatisHub] Halloween climb: portal requested; awaiting arena")
+                        warn("[SatisHub] Halloween climb: " .. step .. " failed on floor " .. floor .. ": " .. tostring(reason))
                     end
+
+                    -- 1. Enter the arena lobby first. Do not silently skip a
+                    -- failed step or open the portal in an incorrect state.
+                    local okEnter, enterResponse = enterHalloweenTower()
+                    if not alive() or not state.autoClimbFloor or
+                        state.climbPhase ~= "requested" then return end
+                    if not okEnter or enterResponse == false then
+                        rejectStep("arena_lobby_enter", enterResponse)
+                        return
+                    end
+                    print("[SatisHub] Halloween climb: entered tower; opening floor " .. floor)
+
+                    -- 2. Open the selected Hard / climb floor.
+                    local okPortal, portalResponse = invokeRet("open_arena_portal", {
+                        difficulty = "Hard", mode = "climb", floor = floor
+                    })
+                    if not alive() or not state.autoClimbFloor or
+                        state.climbPhase ~= "requested" then return end
+                    if not okPortal or portalResponse == false then
+                        rejectStep("open_arena_portal", portalResponse)
+                        return
+                    end
+
+                    -- 3. One second after the portal request succeeds, start it.
+                    task.wait(1)
+                    if not alive() or not state.autoClimbFloor or
+                        state.climbPhase ~= "requested" then return end
+                    local okStart, startResponse = invokeRet("request_start_game", "_lobbytemplateportal2")
+                    if not alive() or not state.autoClimbFloor then return end
+                    busy = false
+                    if not okStart or startResponse == false then
+                        rejectStep("request_start_game", startResponse)
+                        return
+                    end
+                    print("[SatisHub] Halloween climb: started floor " .. floor .. "; awaiting arena completion")
                 end)
             end
         end
