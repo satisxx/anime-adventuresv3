@@ -188,11 +188,11 @@ if not state.christmasThemeInitialized then
     saveSettings()
 end
 
--- V3.9.35: older releases stored "requested" BEFORE entering the tower, so
+-- V3.9.36: reset incomplete older three-step tower workflows, so
 -- a slow enter could leave Auto Climb stuck, resuming only Start calls with no
 -- actual portal. Recover once, in the same lobby, keeping the selected floor.
 do
-    local FLOW_VERSION = 35
+    local FLOW_VERSION = 36
     if tonumber(state.climbFlowVersion) ~= FLOW_VERSION then
         local phase = tostring(state.climbPhase or "idle")
         local sameLobby = tonumber(state.climbLobbyPlaceId) == tonumber(game.PlaceId) and
@@ -389,7 +389,7 @@ end
 
 -- ===== Auto execute on teleport / server change =====
 -- Unique marker used to detect whether the saved satishub.lua is this updated version.
-local SCRIPT_BUILD = "SatisHub-V3.9.35-Tower-Flow-Restored"
+local SCRIPT_BUILD = "SatisHub-V3.9.36-Tower-Flow-Restored"
 -- Option A: put your raw script URL here (GitHub raw, pastebin raw, etc.)
    local SCRIPT_URL = "https://raw.githubusercontent.com/satisxx/anime-adventuresv3/main/satishubv3.lua"
 -- Option B (if URL is empty): save this script in your executor's workspace folder.
@@ -2213,8 +2213,8 @@ halloweenPage.Visible = false
 -- Enable this while in the lobby; a finished climb advances to the next floor
 -- only after the actual return-to-lobby server transition.
 (function()
--- Standalone entry button; Auto Climb also enters the tower automatically,
--- regardless of whether this separate toggle is enabled.
+-- Standalone tower-entry button; Auto Climb is deliberately independent
+-- and uses only open_arena_portal and request_start_game.
 makeToggle(halloweenPage, "Auto Enter Tower", 1, function(v)
     state.autoEnterTower = v
 end, state.autoEnterTower)
@@ -3672,7 +3672,7 @@ local function makeText(parentObj, text, order, size, color, bold)
 	return l
 end
 
-makeText(aboutPage, "SatisHub V3.9.35", 1, 16, WHITE, true)
+makeText(aboutPage, "SatisHub V3.9.36", 1, 16, WHITE, true)
 makeText(aboutPage, "Discord: satis1x", 2, 14, Color3.fromRGB(210, 210, 220), true)
 
 local copyBtn = makeButton(aboutPage, "Copy Discord", 3)
@@ -5440,6 +5440,7 @@ end
 do
     local snapshot, firstAnchor, scanAt, retryAt, unitScanAt = nil, nil, -100, 0, -100
     local placed, candidateIndex, lastLog = 0, 0, -100
+    local MAX_STAR_PLACEMENTS = 20 -- upper guard; server unit limits may stop earlier
     local wasOn = false
     local sessionKey
     local function status(message)
@@ -5655,24 +5656,24 @@ do
 
                 -- IMPORTANT: scan *before* _UNITS exists or before Wave 1 starts.
                 if not snapshot and firstAnchor and os.clock() >= scanAt then
-                    scanAt = os.clock() + 16
+                    scanAt = os.clock() + 6
                     status("saving pre-wave path...")
                     snapshot = findEarlySnapshot(firstAnchor)
                     if snapshot then
                         print("[SatisHub Near Star] Cached " .. #snapshot.places ..
                             " ground spots before the red line disappears")
                     else
-                        note("red path not located yet; next scan in 16s")
+                        note("red path not located yet; next scan in 6s")
                     end
                 end
                 if not snapshot then
-                    task.wait(2)
-                elseif placed >= 6 then
-                    status("6 units placed on this floor")
+                    task.wait(0.7)
+                elseif placed >= MAX_STAR_PLACEMENTS then
+                    status(("%d units placed on this floor"):format(placed))
                     task.wait(4)
                 elseif not getUnitsFolder() then
                     status("path saved; waiting for unit folder")
-                    task.wait(1.5)
+                    task.wait(0.8)
                 elseif matchEnding then
                     status("match ending")
                     task.wait(2)
@@ -5687,7 +5688,7 @@ do
                     end
                     if #ids == 0 then
                         note("no unit IDs found; use Scan Units / set IDs in Main")
-                        retryAt = os.clock() + 8
+                        retryAt = os.clock() + 4
                     else
                         local pos = chooseCachedPlace()
                         local id = pos and pickId(ids)
@@ -5703,19 +5704,19 @@ do
                                 placed = placed + 1
                                 goodSpots[#goodSpots+1] = pos
                                 if #goodSpots > 30 then table.remove(goodSpots, 1) end
-                                status(("placed %d/6 by cached red path"):format(placed))
-                                retryAt = os.clock() + 2.5
+                                status(("placed %d/%d near saved red path"):format(placed, MAX_STAR_PLACEMENTS))
+                                retryAt = os.clock() + 0.85
                             else
                                 note("placement failed: " .. tostring(reason))
                                 -- Failed placement does not prove that the
                                 -- location is invalid: money or unit cap may
                                 -- be the reason. Cool down requests, rotate IDs.
                                 idRetryAfter[id] = os.clock() + 10
-                                retryAt = os.clock() + 7
+                                retryAt = os.clock() + 4
                             end
                         end
                     end
-                    task.wait(.5)
+                    task.wait(.25)
                 end
             end
         end
@@ -5959,409 +5960,244 @@ task.spawn(function()
     end
 end)
 
--- Halloween tower / Auto Climb Floor.
--- Order when Auto Climb is ON:
---   arena_lobby_enter(nil, false) -> wait for tower entry + settling
---   -> open_arena_portal({Hard, climb, floor}) -> wait for portal settling
---   -> request_start_game("_lobbytemplateportal2")
--- Only request_start_game repeats while waiting. The entry and open-portal
--- steps run ONCE per selected floor; failures require a manual re-arm.
--- Never interpret a successful request as a completed floor: game_finished
--- followed by a return to the original lobby is still required to advance.
--- InvokeServer(nil, false) must be called directly: the generic invokeRet
--- wraps varargs in an array, which cannot reliably preserve a leading nil.
-local function enterHalloweenTower()
-    local remote = c2s and c2s:FindFirstChild("arena_lobby_enter")
+-- ===== Halloween tower / Auto Climb Floor (two-remotes-only workflow) =====
+-- In Auto Climb, ONLY the following endpoints are used:
+--  1. open_arena_portal({difficulty="Hard", mode="climb", floor=chosenFloor})
+--  2. request_start_game("_lobbytemplateportal1")
+-- No arena_lobby_enter and no _lobbytemplateportal2 in the Auto Climb flow.
+-- The portal is opened once for each floor; only request_start_game is retried.
+-- Floor progression still requires game_finished + a return to the lobby.
+local function climbRemote(name, ...)
+    local ep = ReplicatedStorage:FindFirstChild("endpoints")
+    local folder = ep and ep:FindFirstChild("client_to_server")
+    local remote = folder and folder:FindFirstChild(name)
     if not remote or not remote:IsA("RemoteFunction") then
-        return false, "arena_lobby_enter RemoteFunction unavailable"
+        return false, name .. " not available"
     end
+    local args = table.pack(...)
     return pcall(function()
-        return remote:InvokeServer(nil, false)
+        return remote:InvokeServer(table.unpack(args, 1, args.n))
     end)
 end
 
 task.spawn(function()
-    local busy = false
-    local retryAt = 0
-    local lastFloor = nil
+    local sessionBusy = false
+    local runToken = 0
+    local lastFloorUI
+    local teleporting = false
+    local teleportStarted = 0
     local standaloneBusy = false
-    local standaloneEnteredThisServer = false
-    local standaloneRetryAt = 0
-    local standaloneWasEnabled = false
-    local portalTeleporting = false
-    local portalTeleportSince = 0
-    local climbSequenceId = 0
+    local standaloneDone = false
+    local standaloneWasOn = false
+    local standaloneNext = 0
 
-    -- Track the actual teleport state, not just the remote's response.
-    -- An unsuccessful teleport must re-arm Start retries in the same lobby.
     pcall(function()
-        Players.LocalPlayer.OnTeleport:Connect(function(teleportState)
-            if teleportState == Enum.TeleportState.Started or
-                teleportState == Enum.TeleportState.InProgress then
-                portalTeleporting = true
-                portalTeleportSince = os.clock()
-            elseif teleportState == Enum.TeleportState.Failed then
-                portalTeleporting = false
-                portalTeleportSince = 0
-                if alive() and state.autoClimbFloor and state.climbPhase == "requested" then
-                    print("[SatisHub] Tower teleport failed; retrying portal Start")
-                end
+        Players.LocalPlayer.OnTeleport:Connect(function(phase)
+            if phase == Enum.TeleportState.Started or phase == Enum.TeleportState.InProgress then
+                teleporting = true
+                teleportStarted = os.clock()
+            elseif phase == Enum.TeleportState.Failed then
+                teleporting = false
+                teleportStarted = 0
             end
         end)
     end)
 
-    -- Directly invoke exactly the request_start_game remote shown by Cobalt.
-    -- This is distinct from vote_start or any other Start event.
-    local function invokeExactPortalStart()
-        local ep = ReplicatedStorage:FindFirstChild("endpoints")
-        local remotes = ep and ep:FindFirstChild("client_to_server")
-        local event = remotes and remotes:FindFirstChild("request_start_game")
-        if not event or not event:IsA("RemoteFunction") then
-            return false, "request_start_game RemoteFunction unavailable"
+    local function isCurrent(token, floor, placeId, jobId)
+        return alive() and state.autoClimbFloor and runToken == token and
+            math.floor(tonumber(state.climbFloor) or 2) == floor and
+            tonumber(game.PlaceId) == placeId and
+            tostring(game.JobId or "") == jobId and
+            state.climbPhase ~= "completed" and
+            state.climbPhase ~= "in_run" and not teleporting
+    end
+
+    local function waitWhile(seconds, predicate)
+        local deadline = os.clock() + seconds
+        while predicate() and os.clock() < deadline do task.wait(0.2) end
+        return predicate()
+    end
+
+    -- Keep this independent UI feature, but never execute Enter as part of
+    -- Auto Climb, even when both toggles happen to be ON.
+    local function checkStandaloneEnter()
+        local eligible = state.autoEnterTower and not state.autoClimbFloor and
+            not matchEnding and not teleporting
+        if not eligible then
+            if not state.autoEnterTower then
+                standaloneWasOn = false
+                standaloneDone = false
+            end
+            return
         end
-        return pcall(function()
-            return event:InvokeServer("_lobbytemplateportal2")
+        if not standaloneWasOn then
+            standaloneWasOn = true
+            standaloneDone = false
+        end
+        if standaloneBusy or standaloneDone or os.clock() < standaloneNext then return end
+        standaloneBusy = true
+        task.spawn(function()
+            -- This is ONLY for the separately enabled Auto Enter Tower toggle.
+            local ok, response = climbRemote("arena_lobby_enter", nil, false)
+            standaloneBusy = false
+            if not alive() then return end
+            if ok and response ~= false then
+                standaloneDone = true
+                print("[SatisHub] Standalone Auto Enter Tower accepted")
+            else
+                standaloneNext = os.clock() + 15
+                warn("[SatisHub] Standalone Enter failed: " .. tostring(response))
+            end
         end)
     end
 
-    -- Only request_start_game is retried here. Entry and open_arena_portal
-    -- still run exactly once per floor. If InvokeServer hangs, cancel its
-    -- client-side wait before scheduling the next attempt; do not spawn an
-    -- unlimited number of concurrent requests. The server may rate-limit.
-    local function retryPortalStart(floor, sourcePlace, sourceJob, sequenceId)
-        local attempts = 0
-        local function shouldTry()
-            return alive() and state.autoClimbFloor and not portalTeleporting and
-                state.climbPhase == "requested" and sequenceId == climbSequenceId and
-                tonumber(game.PlaceId) == sourcePlace and
-                tostring(game.JobId or "") == sourceJob and
-                math.max(1, math.floor(tonumber(state.climbFloor) or 2)) == floor
+    local function runClimb(token, floor, sourcePlace, sourceJob, needsOpen)
+        local function current()
+            return isCurrent(token, floor, sourcePlace, sourceJob)
+        end
+        local function finishError(stage, reason)
+            if current() then
+                state.climbPhase = "error"
+                saveSettings()
+                warn("[SatisHub] Auto Climb floor " .. floor .. " - " .. stage ..
+                    ": " .. tostring(reason) .. ". Toggle OFF/ON to restart this floor.")
+            end
+            sessionBusy = false
         end
 
-        while shouldTry() do
-            attempts = attempts + 1
-            local startedAt = os.clock()
-            local finished, okStart, response = false, false, nil
-            print("[SatisHub] Requesting portal Start #" .. attempts ..
-                " (request_start_game / _lobbytemplateportal2)")
-
-            -- RemoteFunction:InvokeServer can yield indefinitely if its server
-            -- callback never responds. A yield here previously stopped *all*
-            -- subsequent retries without any visible error.
-            local callThread = task.spawn(function()
-                okStart, response = invokeExactPortalStart()
-                finished = true
+        if needsOpen then
+            if not current() then sessionBusy = false; return end
+            state.climbPhase = "opening"
+            saveSettings()
+            print("[SatisHub] Auto Climb floor " .. floor .. ": opening portal ONCE")
+            -- InvokeServer may yield; stop the workflow if it never returns,
+            -- rather than issuing duplicate open-portal calls.
+            local done, okOpen, response = false, false, nil
+            task.spawn(function()
+                okOpen, response = climbRemote("open_arena_portal", {
+                    difficulty = "Hard", mode = "climb", floor = floor
+                })
+                done = true
             end)
-            while shouldTry() and not finished and os.clock() - startedAt < 8 do
-                task.wait(0.1)
+            local deadline = os.clock() + 20
+            while current() and not done and os.clock() < deadline do task.wait(0.2) end
+            if not current() then sessionBusy = false; return end
+            if not done then finishError("open_arena_portal", "timed out"); return end
+            if not okOpen or response == false then
+                finishError("open_arena_portal", response)
+                return
             end
+            state.climbPhase = "requested"
+            saveSettings()
+            -- One short settling delay after successful portal creation.
+            if not waitWhile(2, current) then sessionBusy = false; return end
+        else
+            -- Resumed following script reload / queued teleport: never reopen.
+            if state.climbPhase == "opening" then
+                state.climbPhase = "requested"
+                saveSettings()
+            end
+        end
 
-            if not finished then
-                if type(task.cancel) == "function" then
-                    pcall(task.cancel, callThread)
-                end
-                if shouldTry() then
-                    warn("[SatisHub] Tower Start #" .. attempts ..
-                         " timed out waiting for the server; retrying after cooldown")
-                    task.wait(10)
-                end
-            else
-                local delaySeconds = 2
-                if not okStart or response == false then
-                    delaySeconds = 10
-                    warn("[SatisHub] Tower Start #" .. attempts ..
-                         " rejected/failed: " .. tostring(response) .. "; cooldown 10s")
-                else
-                    -- A successful pcall only means InvokeServer returned;
-                    -- teleport confirmation must come from OnTeleport.
-                    print("[SatisHub] Tower Start #" .. attempts ..
-                          " returned; waiting for confirmed teleport")
-                end
-                -- 2 seconds after each completed successful request, longer on
-                -- failures to avoid the game's 'requests too quickly' warning.
-                local nextAt = os.clock() + delaySeconds
-                while shouldTry() and os.clock() < nextAt do
-                    task.wait(0.15)
-                end
+        local tries = 0
+        while current() and state.climbPhase == "requested" do
+            tries = tries + 1
+            print("[SatisHub] Auto Climb: request_start_game('_lobbytemplateportal1') #" .. tries)
+            local done, okStart, response = false, false, nil
+            task.spawn(function()
+                okStart, response = climbRemote("request_start_game", "_lobbytemplateportal1")
+                done = true
+            end)
+            local deadline = os.clock() + 12
+            while current() and not done and os.clock() < deadline do task.wait(0.2) end
+            if not current() then break end
+            if not done then
+                -- Never pile up unknown in-flight InvokeServer requests.
+                finishError("request_start_game", "server did not reply in 12s")
+                return
             end
+            local replyText = tostring(response):lower()
+            local slowDown = not okStart or response == false or
+                replyText:find("too quickly", 1, true) or
+                replyText:find("rate limit", 1, true)
+            if slowDown then
+                warn("[SatisHub] Portal start rejected: " .. tostring(response))
+            end
+            -- Only Start is retried. Back off when the server asks us to slow down.
+            if not waitWhile(slowDown and 10 or 2, current) then break end
         end
-        if alive() and state.autoClimbFloor and not portalTeleporting and
-           state.climbPhase == "requested" and sequenceId == climbSequenceId then
-            warn("[SatisHub] Tower portal retry loop stopped: lobby/floor changed; " ..
-                 "will resume when in the matching lobby")
-        end
-        busy = false
+        sessionBusy = false
     end
 
+    -- Listen for a completed run (do not advance merely because a start
+    -- request returned successfully).
     task.spawn(function()
         local eps = ReplicatedStorage:WaitForChild("endpoints", 25)
-        local s2cFolder = eps and eps:WaitForChild("server_to_client", 25)
-        local finished = s2cFolder and s2cFolder:WaitForChild("game_finished", 25)
+        local s2c = eps and eps:WaitForChild("server_to_client", 25)
+        local finished = s2c and s2c:WaitForChild("game_finished", 25)
         if finished and finished:IsA("RemoteEvent") then
             finished.OnClientEvent:Connect(function()
                 if not alive() or not state.autoClimbFloor then return end
-                local inArena = state.climbPhase == "in_run" or
-                    (state.climbPhase == "requested" and
-                     (tonumber(game.PlaceId) ~= tonumber(state.climbLobbyPlaceId) or
-                      tostring(game.JobId) ~= tostring(state.climbLobbyJobId)))
-                if inArena then
+                local differentServer = tonumber(game.PlaceId) ~= tonumber(state.climbLobbyPlaceId) or
+                    tostring(game.JobId or "") ~= tostring(state.climbLobbyJobId or "")
+                if state.climbPhase == "in_run" or
+                    (state.climbPhase == "requested" and differentServer) then
                     state.climbPhase = "completed"
                     state.climbCompletedPlaceId = tonumber(game.PlaceId) or 0
                     state.climbCompletedJobId = tostring(game.JobId or "")
                     saveSettings()
-                    print("[SatisHub] Halloween climb: floor completed; awaiting return to lobby")
+                    print("[SatisHub] Auto Climb: floor cleared; waiting for lobby")
                 end
             end)
-        else
-            warn("[SatisHub] Halloween climb: game_finished signal missing; floor will not auto-increment")
         end
     end)
 
     while alive() do
-        -- Some executors/games never send TeleportState.Failed after a stalled
-        -- attempt. If still in the exact source lobby after 30s, allow another
-        -- Start attempt. This does not re-enter or reopen the tower.
-        if portalTeleporting and portalTeleportSince > 0 and
-            os.clock() - portalTeleportSince >= 30 and
+        checkStandaloneEnter()
+        if teleporting and teleportStarted > 0 and os.clock() - teleportStarted > 30 and
             tonumber(game.PlaceId) == tonumber(state.climbLobbyPlaceId) and
             tostring(game.JobId or "") == tostring(state.climbLobbyJobId or "") then
-            portalTeleporting = false
-            portalTeleportSince = 0
-            warn("[SatisHub] Portal teleport not completed after 30s; resuming Start retries")
+            teleporting = false
+            teleportStarted = 0
+            warn("[SatisHub] Teleport stalled; resuming portal start attempts")
         end
-
-        -- Auto Enter Tower works on its own. If Auto Climb Floor is enabled,
-        -- its sequence handles the entry instead, avoiding duplicate calls.
-        local standaloneEnabled = state.autoEnterTower and not state.autoClimbFloor
-        if not state.autoEnterTower then
-            -- User explicitly turned the standalone option off: re-arm it.
-            standaloneWasEnabled = false
-            standaloneEnteredThisServer = false
-            standaloneRetryAt = 0
-        elseif not standaloneEnabled then
-            -- Auto Climb took ownership. Preserve any pending/successful
-            -- standalone entry so we do not call arena_lobby_enter twice.
-            standaloneWasEnabled = false
-        else
-            if not standaloneWasEnabled then
-                standaloneWasEnabled = true
-                standaloneEnteredThisServer = false
-            end
-            if not standaloneBusy and not standaloneEnteredThisServer and
-                not matchEnding and os.clock() >= standaloneRetryAt then
-                standaloneBusy = true
-                task.spawn(function()
-                    local ok, response = enterHalloweenTower()
-                    if not alive() then return end
-                    standaloneBusy = false
-                    -- Track the reply even if Auto Climb was enabled while
-                    -- this request was waiting: it must reuse the entry.
-                    if ok and response ~= false then
-                        standaloneEnteredThisServer = true
-                        print("[SatisHub] Auto Enter Tower acknowledged")
-                    elseif state.autoEnterTower then
-                        standaloneRetryAt = os.clock() + 25
-                        warn("[SatisHub] Auto Enter Tower failed: " .. tostring(response))
-                    end
-                end)
-            end
-        end
-
-        -- One ordered setup for every floor. The old flow issued
-        -- open_arena_portal immediately after arena_lobby_enter returned;
-        -- the tower may still be loading at that moment. It also wrote the
-        -- same saved phase for entry, portal creation and Start retries.
-        -- Keep the three phases distinct so we never skip a slow entry.
         if not state.autoClimbFloor then
-            climbSequenceId = climbSequenceId + 1
-            portalTeleporting = false
-            portalTeleportSince = 0
-            busy = false
-            lastFloor = nil
+            runToken = runToken + 1
+            sessionBusy = false
         else
             local floor = math.max(1, math.floor(tonumber(state.climbFloor) or 2))
-            local box = env.SatisHubClimbUI and env.SatisHubClimbUI.floorBox
-            if lastFloor ~= floor and box and box.Parent and not box:IsFocused() then
-                box.Text = tostring(floor)
+            local ui = env.SatisHubClimbUI and env.SatisHubClimbUI.floorBox
+            if ui and ui.Parent and floor ~= lastFloorUI and not ui:IsFocused() then
+                ui.Text = tostring(floor)
             end
-            lastFloor = floor
+            lastFloorUI = floor
             local phase = tostring(state.climbPhase or "idle")
-            local origin = tonumber(state.climbLobbyPlaceId) or 0
             local here = tonumber(game.PlaceId) or 0
             local job = tostring(game.JobId or "")
-            local sameLobby = origin == here and job == tostring(state.climbLobbyJobId or "")
-
-            -- Called only for a new floor, or after a resumed entry across a
-            -- script reload. It NEVER calls arena_lobby_enter or
-            -- open_arena_portal repeatedly on a timer.
-            local function setupFloor(id, targetFloor, freshEntry)
-                local function stillCurrent(expected)
-                    return alive() and state.autoClimbFloor and
-                        id == climbSequenceId and
-                        math.max(1, math.floor(tonumber(state.climbFloor) or 2)) == targetFloor and
-                        (not expected or state.climbPhase == expected)
-                end
-                local function failStep(step, reason)
-                    if not stillCurrent() then return end
-                    state.climbPhase = "error"
+            local place = tonumber(state.climbLobbyPlaceId) or 0
+            local sourceMatches = here == place and job == tostring(state.climbLobbyJobId or "")
+            if not sessionBusy and not matchEnding and not teleporting then
+                if phase == "idle" then
+                    -- Open once at this lobby, with no automatic tower entry.
+                    state.climbHomePlaceId = here
+                    state.climbLobbyPlaceId = here
+                    state.climbLobbyJobId = job
+                    state.climbPhase = "opening"
                     saveSettings()
-                    busy = false
-                    warn("[SatisHub] Tower floor " .. targetFloor .. ": " .. step ..
-                        " failed: " .. tostring(reason) ..
-                        ". No automatic retry of Enter/Open. Toggle Auto Climb Floor OFF/ON to retry.")
+                    sessionBusy = true
+                    runToken = runToken + 1
+                    local token = runToken
+                    task.spawn(function() runClimb(token, floor, here, job, true) end)
+                elseif sourceMatches and (phase == "requested" or phase == "opening") then
+                    -- Reconnect / script re-execution: resume Start only.
+                    sessionBusy = true
+                    runToken = runToken + 1
+                    local token = runToken
+                    task.spawn(function() runClimb(token, floor, here, job, false) end)
                 end
-
-                if freshEntry and standaloneBusy then
-                    print("[SatisHub] Tower: waiting for an existing Auto Enter request; no duplicates")
-                    local untilAt = os.clock() + 35
-                    while stillCurrent("entering") and standaloneBusy and os.clock() < untilAt do
-                        task.wait(0.25)
-                    end
-                    if not stillCurrent("entering") then busy = false; return end
-                    if standaloneBusy or not standaloneEnteredThisServer then
-                        failStep("arena_lobby_enter", "previous Auto Enter not confirmed")
-                        return
-                    end
-                end
-                local entryWasSent = freshEntry and not standaloneEnteredThisServer
-                if entryWasSent then
-                    print("[SatisHub] Tower floor " .. targetFloor .. ": entering tower (one request)")
-                    -- An InvokeServer may yield while the tower initializes.
-                    -- Wait for the reply, with a watchdog so the script cannot
-                    -- stay stuck forever. A timeout does NOT send it again.
-                    local done, okEnter, response = false, false, nil
-                    task.spawn(function()
-                        okEnter, response = enterHalloweenTower()
-                        done = true
-                    end)
-                    local deadline = os.clock() + 35
-                    while stillCurrent("entering") and not done and os.clock() < deadline do
-                        task.wait(0.25)
-                    end
-                    if not stillCurrent("entering") then busy = false; return end
-                    if not done then
-                        failStep("arena_lobby_enter", "no server reply within 35 seconds")
-                        return
-                    end
-                    if not okEnter or response == false then
-                        failStep("arena_lobby_enter", response)
-                        return
-                    end
-                    print("[SatisHub] Tower floor " .. targetFloor ..
-                        ": entry acknowledged; letting the tower finish loading")
-                elseif freshEntry then
-                    print("[SatisHub] Tower: standalone Auto Enter already succeeded; not sending Enter twice")
-                else
-                    print("[SatisHub] Tower: continuing earlier entry without sending Enter again")
-                end
-
-                -- Give Roblox time to finish loading the tower after the
-                -- response. The post-reply delay is longer for slow entries;
-                -- if resuming after a reload, use the saved entry timestamp.
-                local entryDelay = 7
-                local startedAt = tonumber(state.climbEntryStartedAt) or os.time()
-                local remaining = freshEntry and entryDelay or
-                    math.max(3, entryDelay - (os.time() - startedAt))
-                local readyAt = os.clock() + remaining
-                while stillCurrent("entering") and os.clock() < readyAt do
-                    task.wait(0.2)
-                end
-                if not stillCurrent("entering") then busy = false; return end
-
-                -- Portal setup is a second, independent one-shot request.
-                state.climbPhase = "opening"
-                saveSettings()
-                print("[SatisHub] Tower floor " .. targetFloor .. ": opening portal (one request)")
-                local openDone, okPortal, portalResponse = false, false, nil
-                task.spawn(function()
-                    okPortal, portalResponse = invokeRet("open_arena_portal", {
-                        difficulty = "Hard", mode = "climb", floor = targetFloor
-                    })
-                    openDone = true
-                end)
-                local openDeadline = os.clock() + 25
-                while stillCurrent("opening") and not openDone and os.clock() < openDeadline do
-                    task.wait(0.25)
-                end
-                if not stillCurrent("opening") then busy = false; return end
-                if not openDone then
-                    failStep("open_arena_portal", "no server reply within 25 seconds")
-                    return
-                end
-                if not okPortal or portalResponse == false then
-                    failStep("open_arena_portal", portalResponse)
-                    return
-                end
-
-                -- Only NOW is the portal ready for Start requests. On a
-                -- script reload, this distinct checkpoint resumes Start only.
-                state.climbPhase = "requested"
-                saveSettings()
-                print("[SatisHub] Tower: portal requested; waiting 3s before Start")
-                local portalReadyAt = os.clock() + 3
-                while stillCurrent("requested") and os.clock() < portalReadyAt do
-                    task.wait(0.2)
-                end
-                if not stillCurrent("requested") then busy = false; return end
-                retryPortalStart(targetFloor, tonumber(state.climbLobbyPlaceId) or 0,
-                    tostring(state.climbLobbyJobId or ""), id)
-            end
-
-            if phase == "idle" and (origin == 0 or here == origin)
-                and not busy and not matchEnding and not portalTeleporting then
-                busy = true
-                climbSequenceId = climbSequenceId + 1
-                local id = climbSequenceId
-                state.climbHomePlaceId = here
-                state.climbLobbyPlaceId = here
-                state.climbLobbyJobId = job
-                state.climbPhase = "entering"
-                state.climbEntryStartedAt = os.time()
-                saveSettings()
-                task.spawn(function()
-                    setupFloor(id, floor, true)
-                end)
-
-            elseif phase == "entering" and not busy and not matchEnding and
-                not portalTeleporting and sameLobby then
-                -- Saved during tower entry and the script was reloaded.
-                -- Never issue a second arena_lobby_enter for that floor.
-                busy = true
-                climbSequenceId = climbSequenceId + 1
-                local id = climbSequenceId
-                task.spawn(function()
-                    setupFloor(id, floor, false)
-                end)
-
-            elseif phase == "opening" and not busy and not matchEnding and
-                not portalTeleporting and sameLobby then
-                -- We already attempted Open. On script reload, do not send
-                -- it a second time: attempt Start, or let the user re-arm.
-                busy = true
-                climbSequenceId = climbSequenceId + 1
-                local id = climbSequenceId
-                state.climbPhase = "requested"
-                saveSettings()
-                task.spawn(function()
-                    task.wait(3)
-                    if alive() and state.climbPhase == "requested" and id == climbSequenceId then
-                        retryPortalStart(floor, here, job, id)
-                    else
-                        busy = false
-                    end
-                end)
-
-            elseif phase == "requested" and not busy and not portalTeleporting and sameLobby then
-                -- Recover an interrupted Start loop without repeating Enter/Open.
-                busy = true
-                climbSequenceId = climbSequenceId + 1
-                local id = climbSequenceId
-                task.spawn(function()
-                    retryPortalStart(floor, here, job, id)
-                end)
             end
         end
-        task.wait(1.5)
+        task.wait(1)
     end
 end)
 
