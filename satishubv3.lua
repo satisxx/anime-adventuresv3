@@ -77,6 +77,7 @@ local state = {
 	autoSpinHalloweenBanner10 = false,
     autoEnterTower = false,
     autoClimbFloor = false,
+    autoPlaceNearStar = false, -- standalone: locate goal star + red path and place nearby
     climbFloor = 2,
     climbPhase = "idle",      -- idle -> requested -> in_run -> completed -> idle
     climbLobbyPlaceId = 0,
@@ -171,6 +172,9 @@ local function loadSettings()
 end
 
 loadSettings()
+if state.autoPlaceNearStar and state.randomPlace then
+    state.randomPlace = false -- near-star placement has priority; no duplicate spawn loops
+end
 
 -- Welcome existing installations to the seasonal theme exactly once.
 -- Subsequent theme selections (including non-Christmas ones) are persisted.
@@ -341,7 +345,7 @@ end
 
 -- ===== Auto execute on teleport / server change =====
 -- Unique marker used to detect whether the saved satishub.lua is this updated version.
-local SCRIPT_BUILD = "SatisHub-V3.9.31-Christmas-Snow-Fix"
+local SCRIPT_BUILD = "SatisHub-V3.9.32-Independent-NearStar"
 -- Option A: put your raw script URL here (GitHub raw, pastebin raw, etc.)
    local SCRIPT_URL = "https://raw.githubusercontent.com/satisxx/anime-adventuresv3/main/satishubv3.lua"
 -- Option B (if URL is empty): save this script in your executor's workspace folder.
@@ -1583,6 +1587,7 @@ local optionIconKinds = {
     ["Noclip"] = "noclip",
     ["Auto Enter Tower"] = "enter",
     ["Auto Climb Floor"] = "climb",
+    ["Auto Place Near Star"] = "place",
     ["Auto Spin Special Banner x10 (gems)"] = "spin",
     ["Auto Spin Halloween Banner x10 (gems)"] = "halloween",
     ["Auto Collect Battle Pass Rewards"] = "gift",
@@ -1973,7 +1978,7 @@ do
     version.Size = UDim2.fromOffset(82, 30)
     version.Position = UDim2.new(1, -93, 0, 15)
     version.BackgroundTransparency = 1
-    version.Text = "v3.9.31"
+    version.Text = "v3.9.32"
     version.Font = Enum.Font.GothamBold
     version.TextColor3 = currentPalette.accent
     version.TextSize = 12
@@ -2216,6 +2221,17 @@ end)
 env.SatisHubClimbUI = { floorBox = climbFloorBox }
 end)()
 
+-- Standalone tower placement: map marker detection; no dependence on Random Place Units.
+env.SatisHubSetStarPlace = select(2, makeToggle(halloweenPage, "Auto Place Near Star", 4, function(v)
+    state.autoPlaceNearStar = v
+    if v and state.randomPlace and type(env.SatisHubSetRandomPlace) == "function" then
+        env.SatisHubSetRandomPlace(false)
+    end
+end, state.autoPlaceNearStar))
+env.SatisHubStarPlaceStatus = makeLabel(halloweenPage, "Near Star: waiting for match", 5)
+env.SatisHubStarPlaceStatus.TextColor3 = currentPalette.muted
+env.SatisHubStarPlaceStatus.TextSize = 11
+
 local setAutoCard, setRandomCard
 local _
 
@@ -2319,9 +2335,12 @@ end, state.autoNightStage)
 -- Night matching identifier stays in saved settings; no editable input is shown.
 end
 
-makeToggle(mainPage, "Random Place Units", 9, function(v)
-	state.randomPlace = v
-end, state.randomPlace)
+env.SatisHubSetRandomPlace = select(2, makeToggle(mainPage, "Random Place Units", 9, function(v)
+    state.randomPlace = v
+    if v and state.autoPlaceNearStar and type(env.SatisHubSetStarPlace) == "function" then
+        env.SatisHubSetStarPlace(false)
+    end
+end, state.randomPlace))
 
 local radiusRow = Instance.new("Frame")
 radiusRow.Size = UDim2.new(1, -20, 0, 26)
@@ -3605,7 +3624,7 @@ local function makeText(parentObj, text, order, size, color, bold)
 	return l
 end
 
-makeText(aboutPage, "SatisHub V3.9.31", 1, 16, WHITE, true)
+makeText(aboutPage, "SatisHub V3.9.32", 1, 16, WHITE, true)
 makeText(aboutPage, "Discord: satis1x", 2, 14, Color3.fromRGB(210, 210, 220), true)
 
 local copyBtn = makeButton(aboutPage, "Copy Discord", 3)
@@ -5324,7 +5343,7 @@ local function tryPlace(id, pos)
     end
     if getUnitsFolder() then
         for _ = 1, 9 do
-            if not (alive() and state.randomPlace) then
+            if not (alive() and (state.randomPlace or state.autoPlaceNearStar)) then
                 return false, "Placement cancelled"
             end
             task.wait(0.13)
@@ -5363,6 +5382,238 @@ local function collectUnitIds()
     for id in pairs(learned.confirmed) do add(id) end
     table.sort(list)
     return list
+end
+
+-- ===== Halloween: independent near-star placement on dynamic floors =====
+-- This is intentionally separate from Random Place Units. Detects map
+-- decorations once per server (not every frame); no fixed coordinates.
+do
+    local markers, lastScanAt = nil, -100
+    local successCount, retryAt, unitScanAt = 0, 0, -100
+    local lastLogAt = -100
+    local function status(message)
+        if env.SatisHubStarPlaceStatus and env.SatisHubStarPlaceStatus.Parent then
+            env.SatisHubStarPlaceStatus.Text = "Near Star: " .. message
+        end
+    end
+    local function note(message)
+        status(message)
+        if os.clock() - lastLogAt > 12 then
+            print("[SatisHub Near Star] " .. message)
+            lastLogAt = os.clock()
+        end
+    end
+
+    local function findMapMarkers()
+        local root = Players.LocalPlayer.Character
+        root = root and root:FindFirstChild("HumanoidRootPart")
+        local reference = root and root.Position
+        local reds, stars = {}, {}
+        local skip = {}
+        local folder = getUnitsFolder()
+        if folder then skip[folder] = true end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Character then skip[plr.Character] = true end
+        end
+        local queue, index, seen = {workspace}, 1, 0
+        while index <= #queue and seen < 8000 and alive() and state.autoPlaceNearStar do
+            local obj = queue[index]
+            index = index + 1
+            seen = seen + 1
+            if obj:IsA("BasePart") then
+                if obj.Transparency < 0.8 then
+                    local c, n = obj.Color, obj.Name:lower()
+                    local gold = c.R > 0.70 and c.G > 0.56 and c.B < 0.48
+                    local namedStar = n:find("star", 1, true) or n:find("goal", 1, true)
+                        or n:find("core", 1, true) or n:find("finish", 1, true)
+                    local red = c.R > 0.64 and c.R > c.G * 1.33
+                        and c.R > c.B * 1.18
+                    local pathName = n:find("path", 1, true) or n:find("track", 1, true)
+                        or n:find("strip", 1, true) or n:find("line", 1, true)
+                        or n:find("lane", 1, true) or n:find("border", 1, true)
+                    if (namedStar or gold) and #stars < 90 then
+                        stars[#stars + 1] = {part = obj, named = namedStar ~= nil, gold = gold}
+                    end
+                    if red and (obj.Material == Enum.Material.Neon or pathName)
+                        and obj.Size.Magnitude > 1 and #reds < 280 then
+                        if not reference or flatDist(obj.Position, reference) < 170 then
+                            reds[#reds + 1] = obj
+                        end
+                    end
+                end
+            end
+            if not skip[obj] and not obj:IsA("Terrain") and obj ~= workspace.CurrentCamera then
+                for _, child in ipairs(obj:GetChildren()) do
+                    if not skip[child] then queue[#queue + 1] = child end
+                end
+            end
+            if seen % 275 == 0 then task.wait() end
+        end
+        if not alive() or not state.autoPlaceNearStar then return nil end
+        -- Require both an independently identified star/goal and red lane.
+        -- No guess based on random player position or stale floor coordinates.
+        local best, highest = nil, -math.huge
+        for _, star in ipairs(stars) do
+            local p = star.part.Position
+            local nearest = math.huge
+            for _, stripe in ipairs(reds) do
+                local dist = flatDist(p, stripe.Position)
+                if dist < nearest then nearest = dist end
+            end
+            if nearest >= 5 and nearest <= 72 then
+                local score = (star.named and 90 or 0) + (star.gold and 35 or 0)
+                    - nearest * 0.3
+                if reference then score = score - flatDist(p, reference) * 0.16 end
+                if score > highest then best, highest = star.part, score end
+            end
+        end
+        if not best then return nil end
+        local selected = {}
+        for _, stripe in ipairs(reds) do
+            local dist = flatDist(best.Position, stripe.Position)
+            if dist >= 7 and dist <= 58 then
+                selected[#selected + 1] = {part = stripe, distance = dist}
+            end
+        end
+        table.sort(selected, function(a,b) return a.distance < b.distance end)
+        if #selected == 0 then return nil end
+        while #selected > 18 do table.remove(selected) end
+        return {star = best, lanes = selected, placeId = game.PlaceId, jobId = game.JobId}
+    end
+
+    local function pickNearRedLane(cache)
+        local folder = getUnitsFolder()
+        local occupied = {}
+        if folder then
+            for _, unit in ipairs(folder:GetChildren()) do
+                local pos = unitGroundPosition(unit)
+                if pos then occupied[#occupied + 1] = pos end
+            end
+        end
+        local ignores = {}
+        if folder then ignores[#ignores+1] = folder end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Character then ignores[#ignores+1] = plr.Character end
+        end
+        -- Strip parts are decorative/path markers, not placement ground.
+        for _, lane in ipairs(cache.lanes) do ignores[#ignores+1] = lane.part end
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = ignores
+        local starPos = cache.star.Position
+        local checks = 0
+        for _, entry in ipairs(cache.lanes) do
+            local lane = entry.part
+            if lane.Parent then
+            local dir = lane.CFrame.RightVector
+            local right = Vector3.new(dir.X, 0, dir.Z)
+            if right.Magnitude < 0.1 then right = Vector3.new(1,0,0) end
+            right = right.Unit
+            local forward = Vector3.new(-right.Z, 0, right.X)
+            for k = 1, 8 do
+                local side = (k % 2 == 0) and -1 or 1
+                local distance = 6 + math.floor((k - 1) / 2) * 3
+                local direction = (k <= 4) and right or forward
+                local probe = lane.Position + direction * (side * distance)
+                if flatDist(probe, starPos) > 5 and flatDist(probe, starPos) < 59 then
+                    local hit = workspace:Raycast(probe + Vector3.new(0, 100, 0),
+                        Vector3.new(0, -240, 0), rp)
+                    if hit and hit.Normal.Y >= 0.85 and hit.Instance and
+                        (hit.Instance:IsA("Terrain") or hit.Instance.CanCollide) then
+                        local pos = hit.Position
+                        if farFrom(occupied, pos, MIN_SPACING) and not isBad(pos) then
+                            return pos
+                        end
+                    end
+                end
+                checks = checks + 1
+                if checks >= 65 then return nil end
+            end
+            end
+        end
+        return nil
+    end
+
+    task.spawn(function()
+        local wasOn = false
+        while alive() do
+            if not state.autoPlaceNearStar then
+                if wasOn then
+                    markers, successCount, retryAt = nil, 0, 0
+                end
+                status("OFF")
+                wasOn = false
+                task.wait(2)
+            else
+                if not wasOn then
+                    markers, successCount, retryAt, lastScanAt = nil, 0, 0, -100
+                end
+                wasOn = true
+                local origin = tonumber(state.climbLobbyPlaceId) or 0
+                local inLobby = origin > 0 and tonumber(game.PlaceId) == origin
+                    and tostring(game.JobId or "") == tostring(state.climbLobbyJobId or "")
+                if inLobby or not getUnitsFolder() then
+                    status("waiting for tower match")
+                    task.wait(3)
+                elseif successCount >= 6 then
+                    status("6 units placed on this floor")
+                    task.wait(5)
+                elseif os.clock() < retryAt then
+                    task.wait(1.5)
+                else
+                    if not markers or markers.placeId ~= game.PlaceId
+                        or markers.jobId ~= game.JobId or not markers.star.Parent then
+                        if os.clock() - lastScanAt > 24 then
+                            lastScanAt = os.clock()
+                            status("detecting star and red lane...")
+                            markers = findMapMarkers()
+                        end
+                    end
+                    if not markers then
+                        note("star/red lane not identified; not placing blindly")
+                        retryAt = os.clock() + 8
+                    elseif matchEnding then
+                        task.wait(3)
+                    else
+                        local ids = collectUnitIds()
+                        if #ids == 0 and os.clock() - unitScanAt > 30 then
+                            unitScanAt = os.clock()
+                            scanUnitIds(false)
+                            ids = collectUnitIds()
+                        end
+                        if #ids == 0 then
+                            note("no unit IDs available")
+                            retryAt = os.clock() + 8
+                        else
+                            local spot = pickNearRedLane(markers)
+                            local id = spot and pickId(ids)
+                            if spot and id then
+                                local ok, reason = tryPlace(id, spot)
+                                if ok then
+                                    successCount = successCount + 1
+                                    goodSpots[#goodSpots+1] = spot
+                                    if #goodSpots > 30 then table.remove(goodSpots, 1) end
+                                    status(("placed %d/6 by the red lane"):format(successCount))
+                                    retryAt = os.clock() + 3
+                                else
+                                    note(reason or "placement not confirmed")
+                                    -- Server decides placement legality and available currency.
+                                    badSpots[#badSpots+1] = {pos=spot, t=os.clock()}
+                                    if #badSpots > 100 then table.remove(badSpots, 1) end
+                                    idRetryAfter[id] = os.clock() + 10
+                                    retryAt = os.clock() + 9
+                                end
+                            else
+                                note("no valid position or available unit ID near lane")
+                                retryAt = os.clock() + 12
+                            end
+                        end
+                    end
+                end
+                task.wait(0.5)
+            end
+        end
+    end)
 end
 
 task.spawn(function()
