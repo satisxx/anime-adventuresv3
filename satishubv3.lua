@@ -3251,11 +3251,11 @@ task.spawn(function()
 		if state.randomPlace and not wasOn then
 			badSpots = {}
 			pendingBad = {}
-			--idFails = {}
+			idFails = {}
 			failStreak = 0
 		end
 
-linha 3254
+-- linha 3254
 		wasOn = state.randomPlace
 
 		if state.randomPlace and #ids > 0 then
