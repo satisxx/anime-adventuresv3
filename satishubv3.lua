@@ -110,9 +110,10 @@ local state = {
     keyAuthVersion = "",
     earlyNoticeSeen = false,
     welcomeChangelogSeen = false, -- show the concise update table once on manual launch
+    christmasThemeInitialized = false, -- switch to seasonal theme once; honor choices afterward
 	rgbEnabled = false,
 	themeColor = "",
-	themePreset = "GitHub",
+	themePreset = "Christmas",
     fpsBoost = false,
     farmingStats = {wins = 0, losses = 0, games = 0, gold = 0, gems = 0, xp = 0, seconds = 0},
 }
@@ -170,6 +171,15 @@ local function loadSettings()
 end
 
 loadSettings()
+
+-- Welcome existing installations to the seasonal theme exactly once.
+-- Subsequent theme selections (including non-Christmas ones) are persisted.
+if not state.christmasThemeInitialized then
+    state.christmasThemeInitialized = true
+    state.themePreset = "Christmas"
+    state.themeColor = ""
+    saveSettings()
+end
 
 -- Halloween arena progression survives server transitions via existing settings.
 -- Advance ONLY after receiving game_finished during a requested climb, then
@@ -331,7 +341,7 @@ end
 
 -- ===== Auto execute on teleport / server change =====
 -- Unique marker used to detect whether the saved satishub.lua is this updated version.
-local SCRIPT_BUILD = "SatisHub-V3.9.27-Whats-New-Start-Retry"
+local SCRIPT_BUILD = "SatisHub-V3.9.28-Christmas-2s-Portal"
 -- Option A: put your raw script URL here (GitHub raw, pastebin raw, etc.)
    local SCRIPT_URL = "https://raw.githubusercontent.com/satisxx/anime-adventuresv3/main/satishubv3.lua"
 -- Option B (if URL is empty): save this script in your executor's workspace folder.
@@ -700,6 +710,7 @@ local RAINBOW = ColorSequence.new({
 
 -- Preset themes. All colors are local UI choices; gameplay logic is untouched.
 local THEME_PRESETS = {
+    {id="Christmas", name="Christmas", base=Color3.fromRGB(17,30,26), sidebar=Color3.fromRGB(15,48,35), panel=Color3.fromRGB(35,27,30), control=Color3.fromRGB(46,45,43), accent=Color3.fromRGB(211,56,66), muted=Color3.fromRGB(182,208,188), text=Color3.fromRGB(251,251,244)},
     {id="GitHub",    name="GitHub",   base=Color3.fromRGB(13,17,23),  sidebar=Color3.fromRGB(18,23,31),  panel=Color3.fromRGB(23,29,39),  control=Color3.fromRGB(31,39,50),  accent=Color3.fromRGB(86,156,214), muted=Color3.fromRGB(150,162,178), text=Color3.fromRGB(238,244,251)},
     {id="Vampire",   name="Vampire",  base=Color3.fromRGB(11,8,12),   sidebar=Color3.fromRGB(21,9,16),   panel=Color3.fromRGB(27,14,22),  control=Color3.fromRGB(43,24,33),  accent=Color3.fromRGB(207,53,81),  muted=Color3.fromRGB(179,149,157), text=Color3.fromRGB(255,235,239)},
     {id="Midnight",  name="Midnight", base=Color3.fromRGB(10,12,25),  sidebar=Color3.fromRGB(16,21,40),  panel=Color3.fromRGB(20,27,51),  control=Color3.fromRGB(34,42,70),  accent=Color3.fromRGB(109,131,255),muted=Color3.fromRGB(164,176,208), text=Color3.fromRGB(240,244,255)},
@@ -1219,7 +1230,7 @@ function env.SatisHubShowWhatsNewOnce()
     -- not a complete list of every legacy option in the hub.
     local highlights = {
         {"Design", "Compact UI, refined icons, round S logo"},
-        {"Themes", "9 presets with matching accent colors"},
+        {"Themes", "10 presets; Christmas red and green with falling snow"},
         {"Main", "Daily Challenge, Auto Leave and unit tools"},
         {"Summer", "Auto Join Event in its own tab"},
         {"Demon", "Auto Day Stage and Auto Night Stage"},
@@ -1628,6 +1639,7 @@ do
     local sub = Instance.new("TextLabel")
     sub.Size = UDim2.new(1,-126,0,16)
     sub.Position = UDim2.new(0,23,0,43)
+    sub.Name = "SatisSubtitle"
     sub.Text = "Dashboard"
     sub.TextSize = 11
     sub.Font = Enum.Font.GothamMedium
@@ -1840,7 +1852,7 @@ do
     version.Size = UDim2.fromOffset(82, 30)
     version.Position = UDim2.new(1, -93, 0, 15)
     version.BackgroundTransparency = 1
-    version.Text = "v3.9.27"
+    version.Text = "v3.9.28"
     version.Font = Enum.Font.GothamBold
     version.TextColor3 = currentPalette.accent
     version.TextSize = 12
@@ -3492,7 +3504,7 @@ local function makeText(parentObj, text, order, size, color, bold)
 	return l
 end
 
-makeText(aboutPage, "SatisHub V3.9.27", 1, 16, WHITE, true)
+makeText(aboutPage, "SatisHub V3.9.28", 1, 16, WHITE, true)
 makeText(aboutPage, "Discord: satis1x", 2, 14, Color3.fromRGB(210, 210, 220), true)
 
 local copyBtn = makeButton(aboutPage, "Copy Discord", 3)
@@ -3506,6 +3518,7 @@ copyBtn.MouseButton1Click:Connect(function()
 end)
 
 local refreshFullTheme -- assigned after the main shell is built
+local refreshChristmasDecor -- assigned after the main shell is built
 local presetFrame
 local presetItems = {}
 local themeSelector
@@ -3839,6 +3852,97 @@ refreshFullTheme = function()
     end
     refreshTabs()
     refreshTransparency()
+    if refreshChristmasDecor then refreshChristmasDecor() end
+end
+
+-- Winter decorations only exist in the Christmas preset. They are intentionally
+-- lightweight: TweenService handles a small fixed number of flakes; no
+-- RenderStepped loops or per-frame scans are introduced.
+do
+    local snowLayer = Instance.new("Frame")
+    snowLayer.Name = "ChristmasSnowfall"
+    snowLayer.Position = UDim2.fromScale(0, 0)
+    snowLayer.Size = UDim2.fromScale(1, 1)
+    snowLayer.BackgroundTransparency = 1
+    snowLayer.BorderSizePixel = 0
+    snowLayer.Active = false
+    snowLayer.ClipsDescendants = true
+    snowLayer.ZIndex = 35
+    snowLayer.Visible = state.themePreset == "Christmas"
+    snowLayer.Parent = animeUI.shell
+
+    local decorations = {}
+    local function cap(x, y, w, h)
+        local snow = Instance.new("Frame")
+        snow.Name = "ChristmasSnowCap"
+        snow.Position = UDim2.new(x, 0, y, 0)
+        snow.Size = UDim2.fromOffset(w, h)
+        snow.BackgroundColor3 = Color3.fromRGB(247, 252, 255)
+        snow.BackgroundTransparency = 0.12
+        snow.BorderSizePixel = 0
+        snow.Active = false
+        snow.ZIndex = 36
+        snow.Parent = snowLayer
+        corner(snow, math.min(7, h))
+        decorations[#decorations + 1] = snow
+    end
+    -- Delicate accumulated snow across the top of the menu (not on buttons).
+    for i, x in ipairs({0.025, 0.19, 0.345, 0.50, 0.665, 0.82, 0.93}) do
+        cap(x, 0, 25 + (i % 3) * 9, 3 + (i % 2) * 2)
+    end
+
+    local flakeSymbols = {"❄", "✧", "❄", "✦"}
+    for i = 1, 14 do
+        local flake = Instance.new("TextLabel")
+        flake.Name = "Snowflake" .. tostring(i)
+        flake.Size = UDim2.fromOffset(15, 15)
+        flake.BackgroundTransparency = 1
+        flake.BorderSizePixel = 0
+        flake.Text = flakeSymbols[(i - 1) % #flakeSymbols + 1]
+        flake.TextColor3 = Color3.fromRGB(241, 249, 253)
+        flake.TextTransparency = 0.22 + (i % 4) * 0.09
+        flake.Font = Enum.Font.Gotham
+        flake.TextSize = 9 + (i % 4) * 2
+        flake.Active = false
+        flake.ZIndex = 37
+        flake.Parent = snowLayer
+        task.spawn(function()
+            task.wait((i - 1) * 0.38)
+            while alive() and snowLayer.Parent and flake.Parent do
+                if not snowLayer.Visible or not frame.Visible or state.fpsBoost then
+                    flake.Visible = false
+                    task.wait(1)
+                else
+                    local x = math.random(3, 95) / 100
+                    local drift = math.random(-12, 12) / 100
+                    local duration = math.random(65, 110) / 10
+                    flake.Position = UDim2.new(x, 0, 0, -18)
+                    flake.Visible = true
+                    local tween = TweenService:Create(flake,
+                        TweenInfo.new(duration, Enum.EasingStyle.Linear),
+                        {Position = UDim2.new(math.clamp(x + drift, 0.02, 0.96), 0, 1, 12)})
+                    tween:Play()
+                    tween.Completed:Wait()
+                    flake.Visible = false
+                end
+            end
+        end)
+    end
+
+    refreshChristmasDecor = function()
+        local winter = state.themePreset == "Christmas"
+        snowLayer.Visible = winter
+        for _, piece in ipairs(decorations) do piece.Visible = winter end
+        local subtitle = header:FindFirstChild("SatisSubtitle")
+        if subtitle then
+            subtitle.Text = winter and "CHRISTMAS EDITION" or "Dashboard"
+            subtitle.TextColor3 = winter and Color3.fromRGB(194, 225, 203) or currentPalette.muted
+        end
+        if winter then
+            topAccentLine.BackgroundColor3 = Color3.fromRGB(203, 54, 60)
+        end
+    end
+    refreshChristmasDecor()
 end
 
 -- Tab switching
@@ -5494,7 +5598,21 @@ task.spawn(function()
         end)
     end)
 
-    -- Press the server-side Start action once per 3 seconds after the portal
+    -- Directly invoke exactly the request_start_game remote shown by Cobalt.
+    -- This is distinct from vote_start or any other Start event.
+    local function invokeExactPortalStart()
+        local ep = ReplicatedStorage:FindFirstChild("endpoints")
+        local remotes = ep and ep:FindFirstChild("client_to_server")
+        local event = remotes and remotes:FindFirstChild("request_start_game")
+        if not event or not event:IsA("RemoteFunction") then
+            return false, "request_start_game RemoteFunction unavailable"
+        end
+        return pcall(function()
+            return event:InvokeServer("_lobbytemplateportal2")
+        end)
+    end
+
+    -- Press this exact server-side Start action once every 2 seconds after the portal
     -- is opened. Do not stop because InvokeServer returned: a successful
     -- response does not prove that Roblox actually started teleporting.
     local function retryPortalStart(floor, sourcePlace, sourceJob, sequenceId)
@@ -5507,7 +5625,8 @@ task.spawn(function()
             math.max(1, math.floor(tonumber(state.climbFloor) or 2)) == floor do
 
             attempts = attempts + 1
-            local okStart, response = invokeRet("request_start_game", "_lobbytemplateportal2")
+            local startedAt = os.clock()
+            local okStart, response = invokeExactPortalStart()
             if not alive() or not state.autoClimbFloor or sequenceId ~= climbSequenceId then
                 break
             end
@@ -5520,9 +5639,10 @@ task.spawn(function()
                 print("[SatisHub] Tower Start requested (attempt " .. attempts ..
                     "); waiting for teleport")
             end
-            -- Never overlap start requests. If the remote yields, the next
-            -- attempt begins three seconds after the previous returns.
-            task.wait(3)
+            -- Target a 2-second cycle measured from the start of each call.
+            -- Do not overlap InvokeServer requests if the server responds slowly.
+            -- Teleport detection and option state stop further requests.
+            task.wait(math.max(0.1, 2 - (os.clock() - startedAt)))
         end
         busy = false
     end
@@ -5643,7 +5763,7 @@ task.spawn(function()
                     end
 
                     -- 3. After the floor portal opens, wait 1 second, then
-                    -- press Start every 3 seconds until teleport actually begins.
+                    -- press the exact request_start_game remote every 2 seconds until teleport actually begins.
                     task.wait(1)
                     if not alive() or not state.autoClimbFloor or
                         currentSequenceId ~= climbSequenceId then
