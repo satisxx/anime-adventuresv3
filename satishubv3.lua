@@ -85,6 +85,11 @@ local state = {
     climbHomePlaceId = 0,
     climbLobbyPlaceId = 0,
     climbLobbyJobId = "",
+    climbTowerReady = false,      -- portal open is allowed ONLY after tower entry
+    climbTowerReadyPlaceId = 0,
+    climbTowerReadyJobId = "",
+    climbTowerReadyFloor = 0,
+    climbTowerReadyAt = 0,       -- server-acknowledged tower entry + settling delay (Unix time)
     climbCompletedPlaceId = 0,
     climbCompletedJobId = "",
 	autoCollectBattlePass = false,
@@ -179,6 +184,68 @@ if state.autoPlaceNearStar and state.randomPlace then
     state.randomPlace = false -- near-star placement has priority; no duplicate spawn loops
 end
 
+-- ===== Tower/portal scene checks (never infer entry from an enabled toggle) =====
+-- A tower portal LOBBY has its own UI. An actual match has the Wave HUD +
+-- Workspace._map. The settings file is not proof that we are inside either.
+env.SatisHubScreenContextCache = {at = -100, wave = false, tower = false}
+env.SatisHubHalloweenScreenContext = function()
+    if os.clock() - env.SatisHubScreenContextCache.at < 0.75 then
+        return env.SatisHubScreenContextCache.wave, env.SatisHubScreenContextCache.tower
+    end
+    env.SatisHubScreenContextCache.at = os.clock()
+    local wave, tower = false, false
+    local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        local function visibleUI(node)
+            local parent = node
+            while parent and parent ~= pg do
+                if parent:IsA("GuiObject") and not parent.Visible then return false end
+                if parent:IsA("ScreenGui") and not parent.Enabled then return false end
+                parent = parent.Parent
+            end
+            return parent == pg
+        end
+        for _, item in ipairs(pg:GetDescendants()) do
+            if (item:IsA("TextLabel") or item:IsA("TextButton")) and visibleUI(item) then
+                local t = tostring(item.Text or ""):lower()
+                t = t:gsub("<[^>]+>", ""):gsub("^%s+", "")
+                if t:match("^wave%s*:?%s*%d+") then wave = true end
+                if (t:find("climb", 1, true) and t:find("floor", 1, true)) or
+                    t:find("press start when ready", 1, true) then
+                    tower = true
+                end
+                if wave and tower then break end
+            end
+        end
+    end
+    env.SatisHubScreenContextCache.wave, env.SatisHubScreenContextCache.tower = wave, tower
+    return wave, tower
+end
+
+env.SatisHubActiveHalloweenMatch = function()
+    -- Do not scan/red-cache/try placement in the general lobby or the tower
+    -- staging area, even if Auto Place Near Star was saved as ON.
+    if not workspace:FindFirstChild("_map") then return false end
+    local wave = env.SatisHubHalloweenScreenContext()
+    return wave or (state.autoClimbFloor and state.climbPhase == "in_run")
+end
+
+env.SatisHubTowerReadyHere = function()
+    return state.climbTowerReady == true and
+        tonumber(state.climbTowerReadyPlaceId) == tonumber(game.PlaceId) and
+        tostring(state.climbTowerReadyJobId or "") == tostring(game.JobId or "") and
+        tonumber(state.climbTowerReadyFloor) == math.floor(tonumber(state.climbFloor) or 2) and
+        os.time() >= (tonumber(state.climbTowerReadyAt) or 0)
+end
+
+env.SatisHubClearTowerReady = function()
+    state.climbTowerReady = false
+    state.climbTowerReadyPlaceId = 0
+    state.climbTowerReadyJobId = ""
+    state.climbTowerReadyFloor = 0
+    state.climbTowerReadyAt = 0
+end
+
 -- Welcome existing installations to the seasonal theme exactly once.
 -- Subsequent theme selections (including non-Christmas ones) are persisted.
 if not state.christmasThemeInitialized then
@@ -188,24 +255,23 @@ if not state.christmasThemeInitialized then
     saveSettings()
 end
 
--- V3.9.36: reset incomplete older three-step tower workflows, so
--- a slow enter could leave Auto Climb stuck, resuming only Start calls with no
--- actual portal. Recover once, in the same lobby, keeping the selected floor.
+-- V3.9.37: older versions opened portals in the normal lobby, because they
+-- never waited for tower entry. Migrate their incomplete states once.
 do
-    local FLOW_VERSION = 36
+    local FLOW_VERSION = 37
     if tonumber(state.climbFlowVersion) ~= FLOW_VERSION then
         local phase = tostring(state.climbPhase or "idle")
         local sameLobby = tonumber(state.climbLobbyPlaceId) == tonumber(game.PlaceId) and
             tostring(state.climbLobbyJobId or "") == tostring(game.JobId or "")
         if state.autoClimbFloor and sameLobby and
-            (phase == "requested" or phase == "error" or
-             phase == "entering" or phase == "opening") then
+            (phase == "requested" or phase == "opening" or phase == "error") then
             state.climbPhase = "idle"
             state.climbEntryStartedAt = 0
             state.climbLobbyPlaceId = 0
             state.climbLobbyJobId = ""
-            print("[SatisHub] Tower: resetting incomplete setup from previous build; selected floor kept")
+            print("[SatisHub] Tower: old pre-entry portal state reset (floor preserved)")
         end
+        env.SatisHubClearTowerReady()
         state.climbFlowVersion = FLOW_VERSION
         saveSettings()
     end
@@ -235,6 +301,7 @@ do
             state.climbLobbyPlaceId = currentPlace
             state.climbLobbyJobId = currentJob
             state.climbEntryStartedAt = 0
+            env.SatisHubClearTowerReady() -- next floor must ENTER the tower again
             saveSettings()
             print("[SatisHub] Halloween climb: returned to lobby; next floor " .. tostring(state.climbFloor))
         elseif phase == "entering" and
@@ -244,15 +311,22 @@ do
             -- call arena_lobby_enter for a second time in the new server.
             state.climbLobbyPlaceId = currentPlace
             state.climbLobbyJobId = currentJob
+            state.climbTowerReady = true
+            state.climbTowerReadyPlaceId = currentPlace
+            state.climbTowerReadyJobId = currentJob
+            state.climbTowerReadyFloor = math.floor(tonumber(state.climbFloor) or 2)
+            state.climbTowerReadyAt = os.time() + 8 -- let the new tower lobby load
             saveSettings()
-            print("[SatisHub] Tower: entered a separate lobby; continuing portal setup")
+            print("[SatisHub] Tower: separate tower lobby reached; allowing it to load")
         elseif phase == "opening" and
             (currentPlace ~= lobbyPlace or currentJob ~= tostring(state.climbLobbyJobId or "")) then
             state.climbPhase = "in_run"
+            env.SatisHubClearTowerReady()
             saveSettings()
         elseif phase == "requested" and
             (currentPlace ~= lobbyPlace or currentJob ~= tostring(state.climbLobbyJobId or "")) then
             state.climbPhase = "in_run"
+            env.SatisHubClearTowerReady()
             saveSettings()
             print("[SatisHub] Halloween climb: entered arena instance")
         end
@@ -389,7 +463,7 @@ end
 
 -- ===== Auto execute on teleport / server change =====
 -- Unique marker used to detect whether the saved satishub.lua is this updated version.
-local SCRIPT_BUILD = "SatisHub-V3.9.36-Tower-Flow-Restored"
+local SCRIPT_BUILD = "SatisHub-V3.9.37-Tower-Portal-Gating"
 -- Option A: put your raw script URL here (GitHub raw, pastebin raw, etc.)
    local SCRIPT_URL = "https://raw.githubusercontent.com/satisxx/anime-adventuresv3/main/satishubv3.lua"
 -- Option B (if URL is empty): save this script in your executor's workspace folder.
@@ -2022,7 +2096,7 @@ do
     version.Size = UDim2.fromOffset(82, 30)
     version.Position = UDim2.new(1, -93, 0, 15)
     version.BackgroundTransparency = 1
-    version.Text = "v3.9.35"
+    version.Text = "v3.9.37"
     version.Font = Enum.Font.GothamBold
     version.TextColor3 = currentPalette.accent
     version.TextSize = 12
@@ -2229,6 +2303,7 @@ local climbButton, setClimbEnabled = makeToggle(halloweenPage, "Auto Climb Floor
         state.climbCompletedJobId = ""
         state.climbLobbyPlaceId = 0
         state.climbLobbyJobId = ""
+        env.SatisHubClearTowerReady()
     end
 end, state.autoClimbFloor)
 
@@ -2261,6 +2336,7 @@ climbFloorBox.FocusLost:Connect(function()
         state.climbCompletedJobId = ""
         state.climbLobbyPlaceId = 0
         state.climbLobbyJobId = ""
+        env.SatisHubClearTowerReady()
         saveSettings()
     end
     climbFloorBox.Text = tostring(state.climbFloor)
@@ -2269,14 +2345,20 @@ end)
 env.SatisHubClimbUI = { floorBox = climbFloorBox }
 end)()
 
+-- Show which entry/portal stage is actually running, instead of the user
+-- having to infer it from a switch being ON.
+env.SatisHubClimbStatus = makeLabel(halloweenPage, "Climb: waiting for tower entry", 4)
+env.SatisHubClimbStatus.TextColor3 = currentPalette.muted
+env.SatisHubClimbStatus.TextSize = 11
+
 -- Standalone tower placement: map marker detection; no dependence on Random Place Units.
-env.SatisHubSetStarPlace = select(2, makeToggle(halloweenPage, "Auto Place Near Star", 4, function(v)
+env.SatisHubSetStarPlace = select(2, makeToggle(halloweenPage, "Auto Place Near Star", 5, function(v)
     state.autoPlaceNearStar = v
     if v and state.randomPlace and type(env.SatisHubSetRandomPlace) == "function" then
         env.SatisHubSetRandomPlace(false)
     end
 end, state.autoPlaceNearStar))
-env.SatisHubStarPlaceStatus = makeLabel(halloweenPage, "Near Star: detecting pre-wave path", 5)
+env.SatisHubStarPlaceStatus = makeLabel(halloweenPage, "Near Star: waiting for portal match", 6)
 env.SatisHubStarPlaceStatus.TextColor3 = currentPalette.muted
 env.SatisHubStarPlaceStatus.TextSize = 11
 
@@ -3672,7 +3754,7 @@ local function makeText(parentObj, text, order, size, color, bold)
 	return l
 end
 
-makeText(aboutPage, "SatisHub V3.9.36", 1, 16, WHITE, true)
+makeText(aboutPage, "SatisHub V3.9.37", 1, 16, WHITE, true)
 makeText(aboutPage, "Discord: satis1x", 2, 14, Color3.fromRGB(210, 210, 220), true)
 
 local copyBtn = makeButton(aboutPage, "Copy Discord", 3)
@@ -5627,22 +5709,21 @@ do
 
     task.spawn(function()
         while alive() do
-            local origin = tonumber(state.climbLobbyPlaceId) or 0
-            local inLobby = origin > 0 and tonumber(game.PlaceId) == origin and
-                tostring(game.JobId or "") == tostring(state.climbLobbyJobId or "")
             local key = tostring(game.PlaceId) .. ":" .. tostring(game.JobId) .. ":" .. tostring(state.climbFloor or 0)
             if not state.autoPlaceNearStar then
                 if wasOn then snapshot, firstAnchor, placed = nil, nil, 0 end
                 wasOn = false
+                sessionKey = nil
                 status("OFF")
                 task.wait(2)
-            elseif inLobby then
-                -- Never cache red decorations from the tower lobby itself.
-                status("waiting for next floor")
-                snapshot, firstAnchor, placed = nil, nil, 0
-                wasOn = true
-                sessionKey = key
-                task.wait(2)
+            elseif not env.SatisHubActiveHalloweenMatch() then
+                -- Toggle stays ON, but never scan or PLACE until the portal
+                -- teleports us into a real match with _map / Wave HUD.
+                status("waiting for portal match / Wave 0")
+                snapshot, firstAnchor, placed, candidateIndex = nil, nil, 0, 0
+                wasOn = false
+                sessionKey = nil
+                task.wait(0.6)
             else
                 if not wasOn or sessionKey ~= key then
                     snapshot, firstAnchor, placed, candidateIndex = nil, nil, 0, 0
@@ -5964,8 +6045,10 @@ end)
 -- In Auto Climb, ONLY the following endpoints are used:
 --  1. open_arena_portal({difficulty="Hard", mode="climb", floor=chosenFloor})
 --  2. request_start_game("_lobbytemplateportal1")
--- No arena_lobby_enter and no _lobbytemplateportal2 in the Auto Climb flow.
--- The portal is opened once for each floor; only request_start_game is retried.
+-- Auto Enter Tower (a SEPARATE toggle) can enter the tower first.
+-- Auto Climb NEVER runs its two remotes until that tower entry completes;
+-- its own sequence is still exactly open_arena_portal + request_start_game.
+-- The portal is opened once per floor; only request_start_game is retried.
 -- Floor progression still requires game_finished + a return to the lobby.
 local function climbRemote(name, ...)
     local ep = ReplicatedStorage:FindFirstChild("endpoints")
@@ -5990,6 +6073,10 @@ task.spawn(function()
     local standaloneDone = false
     local standaloneWasOn = false
     local standaloneNext = 0
+    local function climbStatus(message)
+        local label = env.SatisHubClimbStatus
+        if label and label.Parent then label.Text = "Climb: " .. message end
+    end
 
     pcall(function()
         Players.LocalPlayer.OnTeleport:Connect(function(phase)
@@ -6018,35 +6105,80 @@ task.spawn(function()
         return predicate()
     end
 
-    -- Keep this independent UI feature, but never execute Enter as part of
-    -- Auto Climb, even when both toggles happen to be ON.
+    -- Auto Enter Tower is separate but works ALONGSIDE Auto Climb Floor.
+    -- Previously "and not state.autoClimbFloor" meant both toggles ON caused
+    -- NO tower entry: Auto Climb tried to open a portal in the normal lobby.
+    local lastEnterFloor, lastEnterPlace, lastEnterJob = nil, nil, nil
     local function checkStandaloneEnter()
-        local eligible = state.autoEnterTower and not state.autoClimbFloor and
-            not matchEnding and not teleporting
-        if not eligible then
-            if not state.autoEnterTower then
-                standaloneWasOn = false
-                standaloneDone = false
-            end
+        local here, job = tonumber(game.PlaceId), tostring(game.JobId or "")
+        local floor = math.floor(tonumber(state.climbFloor) or 2)
+        if lastEnterFloor ~= floor or lastEnterPlace ~= here or lastEnterJob ~= job then
+            standaloneDone, standaloneWasOn = false, false
+            lastEnterFloor, lastEnterPlace, lastEnterJob = floor, here, job
+        end
+        if not state.autoEnterTower then
+            standaloneWasOn, standaloneDone = false, false
             return
         end
+        local phase = tostring(state.climbPhase or "idle")
+        local wave = env.SatisHubHalloweenScreenContext()
+        local eligible = not matchEnding and not teleporting and not wave and
+            not env.SatisHubActiveHalloweenMatch() and phase ~= "in_run" and
+            phase ~= "completed" and phase ~= "opening" and
+            phase ~= "requested" and phase ~= "error" and
+            (not state.autoClimbFloor or
+                (not env.SatisHubTowerReadyHere() and not state.climbTowerReady))
+        if not eligible then return end
         if not standaloneWasOn then
             standaloneWasOn = true
             standaloneDone = false
         end
         if standaloneBusy or standaloneDone or os.clock() < standaloneNext then return end
         standaloneBusy = true
+        local originPlace, originJob = here, job
+        local originFloor = floor
+        if state.autoClimbFloor then
+            state.climbPhase = "entering"
+            state.climbHomePlaceId = originPlace
+            state.climbLobbyPlaceId = originPlace
+            state.climbLobbyJobId = originJob
+            state.climbEntryStartedAt = os.time()
+            saveSettings()
+        end
         task.spawn(function()
-            -- This is ONLY for the separately enabled Auto Enter Tower toggle.
+            -- ONLY Auto Enter Tower sends this; Auto Climb still has only 2 remotes.
+            climbStatus("entering tower...")
+            print("[SatisHub] Enter Tower: sending arena_lobby_enter once")
             local ok, response = climbRemote("arena_lobby_enter", nil, false)
             standaloneBusy = false
             if not alive() then return end
             if ok and response ~= false then
                 standaloneDone = true
-                print("[SatisHub] Standalone Auto Enter Tower accepted")
+                -- If we remain in the same server, let the tower finish loading
+                -- for 12 seconds. If entering teleports to a different server,
+                -- the startup transition above marks that tower lobby instead.
+                if state.autoClimbFloor and
+                    tonumber(game.PlaceId) == originPlace and
+                    tostring(game.JobId or "") == originJob and
+                    math.floor(tonumber(state.climbFloor) or 2) == originFloor then
+                    state.climbTowerReady = true
+                    state.climbTowerReadyPlaceId = originPlace
+                    state.climbTowerReadyJobId = originJob
+                    state.climbTowerReadyFloor = originFloor
+                    state.climbTowerReadyAt = os.time() + 12
+                    if state.autoClimbFloor then state.climbPhase = "entering" end
+                    saveSettings()
+                end
+                climbStatus("tower entered; loading...")
+                print("[SatisHub] Enter Tower acknowledged; waiting for tower load before Auto Climb")
             else
-                standaloneNext = os.clock() + 15
-                warn("[SatisHub] Standalone Enter failed: " .. tostring(response))
+                standaloneNext = os.clock() + 20
+                if state.autoClimbFloor and state.climbPhase == "entering" then
+                    state.climbPhase = "idle"
+                    saveSettings()
+                end
+                climbStatus("tower entry failed; retrying")
+                warn("[SatisHub] Auto Enter Tower failed; Auto Climb remains paused: " .. tostring(response))
             end
         end)
     end
@@ -6059,6 +6191,7 @@ task.spawn(function()
             if current() then
                 state.climbPhase = "error"
                 saveSettings()
+                climbStatus("error in " .. tostring(stage) .. "; toggle OFF/ON")
                 warn("[SatisHub] Auto Climb floor " .. floor .. " - " .. stage ..
                     ": " .. tostring(reason) .. ". Toggle OFF/ON to restart this floor.")
             end
@@ -6069,6 +6202,7 @@ task.spawn(function()
             if not current() then sessionBusy = false; return end
             state.climbPhase = "opening"
             saveSettings()
+            climbStatus("opening floor " .. floor .. " portal...")
             print("[SatisHub] Auto Climb floor " .. floor .. ": opening portal ONCE")
             -- InvokeServer may yield; stop the workflow if it never returns,
             -- rather than issuing duplicate open-portal calls.
@@ -6102,6 +6236,7 @@ task.spawn(function()
         local tries = 0
         while current() and state.climbPhase == "requested" do
             tries = tries + 1
+            climbStatus("portal start attempt #" .. tries)
             print("[SatisHub] Auto Climb: request_start_game('_lobbytemplateportal1') #" .. tries)
             local done, okStart, response = false, false, nil
             task.spawn(function()
@@ -6152,7 +6287,26 @@ task.spawn(function()
         end
     end)
 
+    local lastWaitingNotice = -100
     while alive() do
+        -- An explicit tower UI also allows the user to enter manually and
+        -- enable Auto Climb afterwards. Never confuse the Wave HUD with tower.
+        local wave, towerUI = env.SatisHubHalloweenScreenContext()
+        if state.autoClimbFloor and towerUI and not wave and
+            not env.SatisHubActiveHalloweenMatch() and
+            (state.climbPhase == "idle" or state.climbPhase == "entering") and
+            not state.climbTowerReady then
+            state.climbTowerReady = true
+            state.climbTowerReadyPlaceId = tonumber(game.PlaceId) or 0
+            state.climbTowerReadyJobId = tostring(game.JobId or "")
+            state.climbTowerReadyFloor = math.floor(tonumber(state.climbFloor) or 2)
+            state.climbTowerReadyAt = os.time() + 2
+            state.climbLobbyPlaceId = tonumber(game.PlaceId) or 0
+            state.climbLobbyJobId = tostring(game.JobId or "")
+            state.climbPhase = "entering"
+            saveSettings()
+            print("[SatisHub] Tower lobby UI detected; waiting before Auto Climb")
+        end
         checkStandaloneEnter()
         if teleporting and teleportStarted > 0 and os.clock() - teleportStarted > 30 and
             tonumber(game.PlaceId) == tonumber(state.climbLobbyPlaceId) and
@@ -6162,6 +6316,7 @@ task.spawn(function()
             warn("[SatisHub] Teleport stalled; resuming portal start attempts")
         end
         if not state.autoClimbFloor then
+            climbStatus("OFF")
             runToken = runToken + 1
             sessionBusy = false
         else
@@ -6177,19 +6332,31 @@ task.spawn(function()
             local place = tonumber(state.climbLobbyPlaceId) or 0
             local sourceMatches = here == place and job == tostring(state.climbLobbyJobId or "")
             if not sessionBusy and not matchEnding and not teleporting then
-                if phase == "idle" then
-                    -- Open once at this lobby, with no automatic tower entry.
-                    state.climbHomePlaceId = here
-                    state.climbLobbyPlaceId = here
-                    state.climbLobbyJobId = job
-                    state.climbPhase = "opening"
-                    saveSettings()
-                    sessionBusy = true
-                    runToken = runToken + 1
-                    local token = runToken
-                    task.spawn(function() runClimb(token, floor, here, job, true) end)
+                if phase == "idle" or phase == "entering" then
+                    if env.SatisHubTowerReadyHere() and not env.SatisHubActiveHalloweenMatch() then
+                        -- The Auto Enter response / actual tower UI has been
+                        -- observed AND its settling delay has elapsed.
+                        state.climbLobbyPlaceId = here
+                        state.climbLobbyJobId = job
+                        state.climbPhase = "opening"
+                        saveSettings()
+                        sessionBusy = true
+                        runToken = runToken + 1
+                        local token = runToken
+                        climbStatus("tower ready; opening floor " .. floor)
+                        print("[SatisHub] Tower ready: starting portal for floor " .. floor)
+                        task.spawn(function() runClimb(token, floor, here, job, true) end)
+                    else
+                        climbStatus("waiting for tower entry / load")
+                        if os.clock() - lastWaitingNotice > 12 then
+                            lastWaitingNotice = os.clock()
+                            print("[SatisHub] Auto Climb waiting to ENTER tower; enable Auto Enter Tower or enter manually")
+                        end
+                    end
+                elseif phase == "in_run" then
+                    climbStatus("inside match")
                 elseif sourceMatches and (phase == "requested" or phase == "opening") then
-                    -- Reconnect / script re-execution: resume Start only.
+                    -- Script reload: resume Start only, never enter/open again.
                     sessionBusy = true
                     runToken = runToken + 1
                     local token = runToken
