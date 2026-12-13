@@ -3251,7 +3251,7 @@ task.spawn(function()
 		if state.randomPlace and not wasOn then
 			badSpots = {}
 			pendingBad = {}
-			idFails = {}
+			--idFails = {}
 			failStreak = 0
 		end
 
