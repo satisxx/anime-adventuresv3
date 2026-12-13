@@ -1,0 +1,3382 @@
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
+
+-- If the script runs more than once (e.g. queued twice), only the newest run keeps its loops alive
+local RUN_ID = tostring(os.clock()) .. tostring(math.random(1, 1e9))
+local env = (getgenv and getgenv()) or _G
+env.SatisHubRunId = RUN_ID
+env.SatisHubAutoPlacing = nil
+local function alive()
+	return env.SatisHubRunId == RUN_ID
+end
+
+-- Remotes are looked up when used. Some of them only exist in the lobby or only in a match,
+-- so we never wait for them forever (that would freeze the whole script after a teleport).
+local endpoints = ReplicatedStorage:WaitForChild("endpoints", 30)
+local c2s = endpoints and endpoints:WaitForChild("client_to_server", 30)
+
+local function invoke(name, ...)
+	local remote = c2s and c2s:FindFirstChild(name)
+	if remote then
+		local args = { ... }
+		pcall(function()
+			remote:InvokeServer(table.unpack(args))
+		end)
+	end
+end
+
+-- Same as invoke, but returns (ok, result) so we can see what the server answered
+local function invokeRet(name, ...)
+	local remote = c2s and c2s:FindFirstChild(name)
+	if not remote then
+		return false
+	end
+	local args = { ... }
+	return pcall(function()
+		return remote:InvokeServer(table.unpack(args))
+	end)
+end
+
+-- Packs all return values (including nils) so the __namecall hook can preserve them.
+local function pack(...)
+	return { n = select("#", ...), ... }
+end
+
+local INTERVALO = 1.5
+local JOIN_INTERVALO = 5
+
+-- Fixed access key (letters and numbers). Change it here whenever you want.
+local KEY = "YJ9IWS8WHFUS6RZZZC73"
+
+local function normalizeKey(s)
+	return (s:upper():gsub("%s+", ""))
+end
+
+local state = {
+	autoStart = false,
+	autoSkip = false,
+	autoReplay = false,
+	autoCard = false,
+	randomCard = false,
+	autoJoinEvent = false,
+	randomPlace = false,
+	placeRadius = "15",
+	unitIds = "",
+	transparent = true,
+	autoUpgrade = false,
+	autoExecTeleport = true,
+	cardOption = "2",
+	savedKey = "",
+	themeColor = "",
+	hideMessages = true,
+}
+
+-- ===== Settings saved to file (survive teleports) =====
+local SAVE_FILE = "satishub_settings.json"
+
+local function saveSettings()
+	pcall(function()
+		local copy = {}
+		for k, v in pairs(state) do
+			copy[k] = v
+		end
+		-- Auto Join Event is now saved like every other option: once you turn it ON,
+		-- it stays ON after a teleport / new server.
+		writefile(SAVE_FILE, HttpService:JSONEncode(copy))
+	end)
+end
+
+local function loadSettings()
+	pcall(function()
+		if isfile(SAVE_FILE) then
+			local data = HttpService:JSONDecode(readfile(SAVE_FILE))
+			for k, v in pairs(data) do
+				if state[k] ~= nil then
+					state[k] = v
+				end
+			end
+		end
+	end)
+	-- The saved value is kept. If it was ON before, it comes back ON.
+end
+
+loadSettings()
+
+-- Started by a queued teleport (auto execute)?
+local fromQueue = env.SatisHubFromQueue and true or false
+if fromQueue then
+	env.SatisHubFromQueue = nil
+	-- "Auto Execute On Teleport" is OFF: do not run
+	if not state.autoExecTeleport then
+		return
+	end
+end
+
+-- ===== Hide game messages =====
+-- The game shows things like "Not enough money!" through the show_message remote.
+-- Disabling the client-side connections stops those popups without touching the game logic.
+local messageEvent
+do
+	local s2c = endpoints and endpoints:FindFirstChild("server_to_client")
+	messageEvent = s2c and s2c:FindFirstChild("show_message")
+end
+
+local messageConnections = {}
+local messageConnSet = {}
+
+local function refreshMessageConnections()
+	-- The remote can appear a moment after the script starts, so look it up again
+	-- if it was not found yet (or if the game recreated it).
+	if not messageEvent or not messageEvent.Parent then
+		local eps = (endpoints and endpoints.Parent) and endpoints or ReplicatedStorage:FindFirstChild("endpoints")
+		local s2c = eps and eps:FindFirstChild("server_to_client")
+		messageEvent = s2c and s2c:FindFirstChild("show_message")
+	end
+	if not messageEvent or not getconnections then
+		return
+	end
+	local ok, conns = pcall(getconnections, messageEvent.OnClientEvent)
+	if not ok or type(conns) ~= "table" then
+		return
+	end
+	for _, conn in ipairs(conns) do
+		if not messageConnSet[conn] then
+			messageConnSet[conn] = true
+			messageConnections[#messageConnections + 1] = conn
+		end
+		pcall(function()
+			if state.hideMessages then
+				conn:Disable()
+			else
+				conn:Enable()
+			end
+		end)
+	end
+end
+
+refreshMessageConnections()
+
+task.spawn(function()
+	while alive() do
+		task.wait(1)
+		if not alive() then
+			break
+		end
+		refreshMessageConnections()
+	end
+end)
+
+-- ===== Auto execute on teleport / server change =====
+-- Unique marker used to detect whether the saved satishub.lua is this updated version.
+local SCRIPT_BUILD = "SatisHub-MiniGames-2026-11-01"
+-- Option A: put your raw script URL here (GitHub raw, pastebin raw, etc.)
+   local SCRIPT_URL = "https://raw.githubusercontent.com/satisxx/satishub/main/satishub.lua"
+-- Option B (if URL is empty): save this script in your executor's workspace folder.
+-- The main name is "satishub.lua"; the other names are accepted too (some phones add .txt when saving).
+local SCRIPT_FILE = "satishub.lua"
+local SCRIPT_FILE_NAMES = {
+	"satishub.lua",
+	"SatisHub.lua",
+	"satishub.luau",
+	"satishub.txt",
+	"satishub.lua.txt",
+}
+
+local queueFn = queue_on_teleport
+	or (syn and syn.queue_on_teleport)
+	or (fluxus and fluxus.queue_on_teleport)
+
+-- Reads the saved copy of this script (returns content, fileName)
+local function readOwnFile()
+	if not (isfile and readfile) then
+		return nil
+	end
+	local firstOld
+	for _, name in ipairs(SCRIPT_FILE_NAMES) do
+		local okR, content = pcall(function()
+			if isfile(name) then
+				return readfile(name)
+			end
+		end)
+		if okR and type(content) == "string" and #content > 0 then
+			if content:find(SCRIPT_BUILD, 1, true) then
+				return content, name, true
+			end
+			firstOld = firstOld or { content, name }
+		end
+	end
+	if firstOld then
+		return firstOld[1], firstOld[2], false
+	end
+	return nil
+end
+
+if SCRIPT_URL == "" and not readOwnFile() then
+	warn("[SatisHub] Auto execute needs SCRIPT_URL filled in or the file '" .. SCRIPT_FILE .. "' saved in your executor's workspace folder.")
+end
+
+-- Code that runs in the next server: waits for the game, then loads the script.
+-- Order: embedded copy -> file read again in the new server -> URL.
+local function buildQueuedCode()
+	local quotedNames = {}
+	for _, n in ipairs(SCRIPT_FILE_NAMES) do
+		quotedNames[#quotedNames + 1] = ("%q"):format(n)
+	end
+	local parts = {
+		"repeat task.wait() until game:IsLoaded()",
+		"task.wait(2)",
+		"pcall(function() getgenv().SatisHubFromQueue = true end)",
+		"local ok, err = false, \"no script source found (save the script as satishub.lua in the workspace folder and execute it once)\"",
+	}
+	-- The script source is embedded directly, so the next server doesn't need to read any file
+	local src = readOwnFile()
+	if src then
+		parts[#parts + 1] = ("ok, err = pcall(function() loadstring(%s)() end)"):format(("%q"):format(src))
+	end
+	-- Fallback: read the saved file inside the new server
+	parts[#parts + 1] = ("if not ok then for _, n in ipairs({%s}) do local has = false pcall(function() has = isfile(n) end) if has then ok, err = pcall(function() loadstring(readfile(n))() end) if ok then break end end end end"):format(table.concat(quotedNames, ","))
+	if SCRIPT_URL ~= "" then
+		parts[#parts + 1] = ('if not ok then ok, err = pcall(function() loadstring(game:HttpGet("%s"))() end) end'):format(SCRIPT_URL)
+	end
+	parts[#parts + 1] = 'if not ok then warn("[SatisHub] auto execute failed: " .. tostring(err)) end'
+	return table.concat(parts, "\n")
+end
+
+-- Shown in the About tab and in the startup notice so you can see if auto execute is actually possible
+local autoExecStatus
+if not queueFn then
+	autoExecStatus = "Auto execute: NOT supported by this executor. Put the script in its autoexec folder."
+elseif SCRIPT_URL == "" and not readOwnFile() then
+	autoExecStatus = "Auto execute: NOT ready. Save the script as '" .. SCRIPT_FILE .. "' in the workspace folder (or fill SCRIPT_URL)."
+else
+	local src, foundName, isCurrent = readOwnFile()
+	if src and not isCurrent then
+		autoExecStatus = "Auto execute: saved file is OLD. Replace '" .. SCRIPT_FILE .. "' with this updated script."
+	else
+		autoExecStatus = "Auto execute: ready" .. (foundName and (" (" .. foundName .. ")") or " (URL)")
+	end
+end
+local execName = "unknown"
+pcall(function()
+	if identifyexecutor then
+		execName = tostring((identifyexecutor()))
+	end
+end)
+autoExecStatus = autoExecStatus .. " [" .. execName .. "]"
+print("[SatisHub] " .. autoExecStatus)
+
+-- ===== Unit placement learning =====
+-- The unit IDs and positions change per account/map, so the script learns them:
+-- every time YOU place a unit manually, the ID and position used by the game are recorded.
+-- It also scans the inventory / unit folders, so auto place can work before the first manual unit.
+local learned = env.SatisHubLearned
+if not learned then
+	learned = { ids = {}, confirmed = {}, likely = {}, manual = {}, count = 0, positions = {} }
+	env.SatisHubLearned = learned
+end
+learned.ids = learned.ids or {}
+learned.confirmed = learned.confirmed or {}
+learned.likely = learned.likely or {}
+learned.manual = learned.manual or {}
+learned.positions = learned.positions or {}
+learned.count = learned.count or 0
+
+-- Scans YOUR player and GUI for unit IDs (format {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}):
+-- instance names, StringValues and attributes. Finds all your units, not only the one you placed.
+local UUID_PATTERN = "^{%x+%-%x+%-%x+%-%x+%-%x+}$"
+local lastScan = 0
+
+local function addUnitId(id, confirmed, likely)
+	if type(id) ~= "string" or not id:match(UUID_PATTERN) then
+		return false
+	end
+	if confirmed then
+		learned.confirmed[id] = true
+	end
+	if likely then
+		learned.likely[id] = true
+	end
+	if not learned.ids[id] then
+		learned.ids[id] = true
+		learned.count = learned.count + 1
+		return true
+	end
+	return false
+end
+
+-- Finds UUID strings inside tables/strings returned by the game's remotes.
+local function collectUuids(value, depth, seen, likely)
+	depth = depth or 0
+	if depth > 5 then
+		return
+	end
+	local t = type(value)
+	if t == "string" then
+		addUnitId(value, false, likely)
+	elseif t == "table" then
+		seen = seen or {}
+		if seen[value] then
+			return
+		end
+		seen[value] = true
+		for k, v in pairs(value) do
+			if type(k) == "string" then
+				addUnitId(k, false, likely)
+			end
+			if type(v) == "string" then
+				addUnitId(v, false, likely)
+			elseif type(v) == "table" then
+				collectUuids(v, depth + 1, seen, likely)
+			end
+		end
+	end
+end
+
+local HOOK_VERSION = 2
+local installedHookVersion = tonumber(env.SatisHubHookVersion) or 0
+if installedHookVersion < HOOK_VERSION and hookmetamethod and getnamecallmethod then
+	local okHook = pcall(function()
+		local old
+		old = hookmetamethod(game, "__namecall", (newcclosure or function(f) return f end)(function(self, ...)
+			local method = getnamecallmethod()
+			if method == "InvokeServer" and typeof(self) == "Instance" and not (checkcaller and checkcaller()) then
+				local args = { ... }
+				local remoteName = self.Name
+				if remoteName == "spawn_unit" and not env.SatisHubAutoPlacing then
+					local id, cf = args[1], args[2]
+					if type(id) == "string" then
+						addUnitId(id, true, true)
+					end
+					if typeof(cf) == "CFrame" then
+						local list = learned.positions
+						list[#list + 1] = cf.Position
+						if #list > 30 then
+							table.remove(list, 1)
+						end
+					end
+				end
+				local results = pack(old(self, ...))
+				-- Inventory / shop responses often contain the unit UUIDs. Capturing them
+				-- here means auto place works even before you manually place the first unit.
+				local n = remoteName:lower()
+				if n:find("unit") or n:find("spawn") or n:find("inventory") or n:find("shop") or n:find("roster") or n:find("owned") or n:find("data") or n:find("save") or n:find("load") or n:find("profile") or n:find("team") or n:find("deck") then
+					pcall(function()
+						local seen = {}
+						for i = 1, results.n do
+							collectUuids(results[i], 0, seen, true)
+						end
+					end)
+				end
+				return table.unpack(results, 1, results.n)
+			end
+			return old(self, ...)
+		end))
+	end)
+	if okHook then
+		env.SatisHubHooked = true
+		env.SatisHubHookVersion = HOOK_VERSION
+	end
+end
+
+-- Scans a whole instance tree for UUIDs (names, StringValues and attributes).
+local function scanInstanceTree(root, likely)
+	if not root then
+		return
+	end
+	local n = 0
+	for _, inst in ipairs(root:GetDescendants()) do
+		n = n + 1
+		if n % 400 == 0 then
+			task.wait()
+			if not alive() then
+				return
+			end
+		end
+		addUnitId(inst.Name, false, likely)
+		if inst:IsA("StringValue") then
+			addUnitId(inst.Value, false, likely)
+		end
+		if inst:IsA("LuaSourceContainer") then
+			-- In some games the unit IDs are written in a ModuleScript table.
+			-- Source access is blocked in live games, so this is best-effort.
+			local okSrc, source = pcall(function()
+				return inst.Source
+			end)
+			if okSrc and type(source) == "string" and #source > 0 then
+				for id in source:gmatch("{%x+%-%x+%-%x+%-%x+%-%x+}") do
+					addUnitId(id, false, likely)
+				end
+			end
+		end
+		for _, v in pairs(inst:GetAttributes()) do
+			addUnitId(v, false, likely)
+		end
+	end
+end
+
+local scanning = false
+local function scanUnitIds(full)
+	if scanning then
+		return 0
+	end
+	scanning = true
+	lastScan = os.clock()
+	local before = learned.count
+	pcall(function()
+		scanInstanceTree(Players.LocalPlayer, true)
+		if full ~= false then
+			scanInstanceTree(ReplicatedStorage, false)
+		end
+		local unitsFolder = workspace:FindFirstChild("_UNITS")
+		if unitsFolder then
+			scanInstanceTree(unitsFolder, false)
+		end
+		-- Scan likely unit / placement folders in the workspace, but not the whole map.
+		for _, inst in ipairs(workspace:GetChildren()) do
+			local name = inst.Name:lower()
+			if name:find("unit") or name:find("place") or name:find("tower") or name:find("base") or name:find("plot") then
+				scanInstanceTree(inst, false)
+			end
+		end
+	end)
+	scanning = false
+	return learned.count - before
+end
+
+-- Scan once after loading so the IDs are available even if auto place is turned on later.
+task.spawn(function()
+	task.wait(1)
+	if not alive() then
+		return
+	end
+	scanUnitIds(true)
+end)
+
+local clearQueueFn = clear_queue_on_teleport or clearqueueonteleport or (syn and syn.clear_queue_on_teleport)
+
+local function queueSelf()
+	if state.autoExecTeleport and queueFn then
+		pcall(queueFn, buildQueuedCode())
+	end
+end
+
+-- Called by the "Auto Execute On Teleport" toggle (Settings tab)
+local function setAutoExecTeleport(v)
+	if v then
+		queueSelf()
+	elseif clearQueueFn then
+		pcall(clearQueueFn)
+	end
+end
+
+-- Queue now AND again right when a teleport starts (the matchmaking teleport),
+-- so it works even if the first queue was lost.
+queueSelf()
+pcall(function()
+	Players.LocalPlayer.OnTeleport:Connect(queueSelf)
+end)
+
+-- ===== Look =====
+-- Black background (changeable in Settings), grey controls, RGB borders. Green only means "ON".
+local ON_COLOR = Color3.fromRGB(32, 104, 79)
+local ERROR_COLOR = Color3.fromRGB(240, 70, 70)
+local OFF_STROKE = Color3.fromRGB(65, 68, 72)
+local DEFAULT_THEME = Color3.fromRGB(8, 8, 8)
+local WHITE = Color3.new(1, 1, 1)
+
+local RAINBOW = ColorSequence.new(Color3.fromRGB(105, 170, 150))
+
+local currentTheme = DEFAULT_THEME
+do
+	local hex = tostring(state.themeColor or "")
+	if hex ~= "" then
+		local okC, c = pcall(Color3.fromHex, hex)
+		if okC and c then
+			currentTheme = c
+		end
+	end
+end
+
+-- Icon image (embedded, shown when the hub is minimized)
+local ICON_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAcFBQYFBAcGBgYIBwcICxILCwoKCxYPEA0SGhYbGhkWGRgcICgiHB4mHhgZIzAkJiorLS4tGyIyNTEsNSgsLSz/2wBDAQcICAsJCxULCxUsHRkdLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCz/wAARCABwAHADASIAAhEBAxEB/8QAGwAAAgMBAQEAAAAAAAAAAAAAAgMAAQYEBQf/xAAvEAACAQMDAgUDAwUBAAAAAAABAgADBBEFEiExUQYTIkFhcYHRFCMyQmKhscGR/8QAGAEBAQEBAQAAAAAAAAAAAAAAAAEEAwL/xAAcEQEBAQADAQEBAAAAAAAAAAAAARECAyExQVH/2gAMAwEAAhEDEQA/AM6rRgac6tDDTWz6eDL3RQaWGhdNDSw0Vuk3cQabuk3RW6TdBpu6TdFbpe6DTC0EtAzKLQaItFseJC0WzQlpStDDRCtDBleTg0INEgyw0Gmky90Xuk3Qpm6NoUK1y+yjTLn4iaFN7istKmMsxmqsrJLK3IpqCw/k56mQnrO17S5t8+bRZQOp6iI3T37q8p1lZWG4L1x1xM6WG9gBgAnEuJo90otAzKLSKstAJlFsQC2RKmlBoYaJBhBpUODS90SXCjJIAleY7fwXA7t+IHQGgtWRP5OoPyYkgYzUckfXAif1AHFFAPnH4kCdS8S6hoFalc2PlvRb01FqU8gn256zWaR4wtvE+l4oKKFyqjzqOf8AI7iZS5ope2j0axesrjBVRgAzIW91U8O64tS2q7wj43YxkdCDPHK2XXuezH0fVLn9E6ls98j2nHbVazM6Mu6kDupVV/i6n2+o7TxKuoan4iuGo2dq9xUYgEKMhe2T7D6zVaToNTRdM23ZZi5y2AWZm/tX2H15nXd8cZM9pG6UWi6tJ6VZkd6gIPQ8RaOdx9RZe5nl7NZoBaA9UKdo9TdhBBIHqOSZQG7AyeglGq2MgBR3Y4gnDDBGRKxSTkhRAgcO24sxI9lHSQuuDuX1ewduZDWPRV57Hr/5CVHcfuN9hIALbSMgOR7dcf8ABCNRSDlg2Pdjx9h7x6qqjAAA+Im5rJTXB7c+2BA5NSvWtbUKHIap046fieLpWn6lqepCjp1k1atnJLKCifJJ4E7Xr0tZomyqel6TegjGQw/PtEJ4v13TTUtLdzZ0eVNMIBjnrnHX5nGc/wCu14z8adrXU/CtkFu/Emn6UrNu8m1tg7knqegnLU8S6xStvMTV2vaNXOx6lEIyjv8AM4dN0G4vMajet57Hldx3gfJ7zztVufNumCszY43Mc5x/r6TrJk2uNu3I9ay1K5vRUa6qmvgjBA5P1PadZrceommvYKf9zh0eiVsAdzDcScDid/loDnGT3PM9AwFVfSMCUTBJgkwgcnHGM/MFKTZyzcnt+ZAYYMKNVCjCgCGDF5hZgHmC6h0KkZBGDKzLzCMnUzpt4GpjdURiTke86L7UaF9RWrcKWrnlm42nsAJ166tuoV3yKpBxgZzjvM4jolYPglepHeZu2TWrq5XMOo6jXoNstmqUVJycEgH7To5enl15745kuNQt61Ib1Q44VV6/f8z2NGq061sWRWG30885k6uVvlO3jOPsd1mNlnSXGMKI0mVmCTNTKsmCTITBJgQGGIpTDBhRgywYOZeYQWZeYGZMwPK8Qp5liu04qBvSffp7TOWelXV7di3o0Klaq2SFHHzk9po9V9Va2X2Lz2/DGyz1EMUUiouWb369Jm7OO3WjruSRi7vw5eadte7s2po39RII/wAGaDTralZ0DSo52cHk85IGZqtXoUtTtbncQcqUT65z/wAmYtDmkCRg9D9o6fp2ukmUTKzKJmlwQmDITBzxAsGGDFAw1MBmZeYGZeZUFmCTJmCxhXnamf36B7NPVsGQVqhaqEwMAe5z2nj6if3KfxOmjU21mbuMzPy+11nyNCjJStnoUn83ncx6ETwqR2vUH92Y2yrHyqjk9XijxcVB8zz1+Vefw3dITBzJmaXFCZWeJTGDmB//2Q=="
+
+local function b64decode(data)
+	local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	local lookup = {}
+	for i = 1, #chars do
+		lookup[chars:sub(i, i)] = i - 1
+	end
+	data = data:gsub("[^%w%+/=]", "")
+	local out = {}
+	local buf, bits = 0, 0
+	for i = 1, #data do
+		local c = data:sub(i, i)
+		if c == "=" then
+			break
+		end
+		buf = buf * 64 + lookup[c]
+		bits = bits + 6
+		if bits >= 8 then
+			bits = bits - 8
+			local byte = math.floor(buf / 2 ^ bits)
+			out[#out + 1] = string.char(byte % 256)
+			buf = buf % 2 ^ bits
+		end
+	end
+	return table.concat(out)
+end
+
+local function loadIcon()
+	local ok, asset = pcall(function()
+		writefile("satishub_icon.jpg", b64decode(ICON_B64))
+		local getAsset = getcustomasset or getsynasset
+		return getAsset("satishub_icon.jpg")
+	end)
+	if ok and asset then
+		return asset
+	end
+	return nil
+end
+
+-- Stop a mini-game left running by a previous execution of the script.
+if env.SatisHubGameCleanup then
+	pcall(env.SatisHubGameCleanup)
+	env.SatisHubGameCleanup = nil
+end
+pcall(function()
+	game:GetService("ContextActionService"):UnbindAction("SatisHubMiniGame")
+end)
+
+-- Remove old instances if the script is executed again
+local parent = (gethui and gethui()) or Players.LocalPlayer:WaitForChild("PlayerGui")
+for _, n in ipairs({ "SatisHub", "SatisHubBlack", "SatisHubESP" }) do
+	local old = parent:FindFirstChild(n)
+	if old then
+		old:Destroy()
+	end
+end
+
+-- FPS BOOST overlay (black screen)
+local blackGui = Instance.new("ScreenGui")
+blackGui.Name = "SatisHubBlack"
+blackGui.ResetOnSpawn = false
+blackGui.IgnoreGuiInset = true
+blackGui.DisplayOrder = 5
+blackGui.Parent = parent
+
+local black = Instance.new("Frame")
+black.Size = UDim2.fromScale(1, 1)
+black.BackgroundColor3 = Color3.new(0, 0, 0)
+black.BorderSizePixel = 0
+black.Visible = false
+black.Parent = blackGui
+
+-- Main GUI container
+local gui = Instance.new("ScreenGui")
+gui.Name = "SatisHub"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 10 -- above the black overlay
+gui.Parent = parent
+
+-- ===== Helpers (corners + animated RGB borders) =====
+local function corner(inst, r)
+	Instance.new("UICorner", inst).CornerRadius = UDim.new(0, r or 6)
+end
+
+-- Static, subtle borders; no animated gradients.
+local function addRgbStroke(inst, thickness)
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = OFF_STROKE
+	stroke.Thickness = 1
+	stroke.Transparency = 0.35
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = inst
+	local grad = Instance.new("UIGradient")
+	grad.Color = RAINBOW
+	grad.Enabled = false
+	grad.Parent = stroke
+	return stroke, grad
+end
+
+-- ===== STARTUP NOTICE =====
+-- The user has to click "Understood" before the script goes on.
+-- (Skipped when the script was started automatically after a teleport: that proves auto execute works.)
+if not fromQueue then
+	local acknowledged = false
+
+	local nCard = Instance.new("Frame")
+	nCard.Size = UDim2.fromOffset(330, 0)
+	nCard.AutomaticSize = Enum.AutomaticSize.Y
+	nCard.AnchorPoint = Vector2.new(0.5, 0.5)
+	nCard.Position = UDim2.fromScale(0.5, 0.5)
+	nCard.BackgroundColor3 = currentTheme
+	nCard.BorderSizePixel = 0
+	nCard.Parent = gui
+	corner(nCard, 14)
+	addRgbStroke(nCard, 3)
+
+	local nLayout = Instance.new("UIListLayout")
+	nLayout.Padding = UDim.new(0, 10)
+	nLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	nLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	nLayout.Parent = nCard
+
+	local nPad = Instance.new("UIPadding")
+	nPad.PaddingTop = UDim.new(0, 16)
+	nPad.PaddingBottom = UDim.new(0, 16)
+	nPad.PaddingLeft = UDim.new(0, 16)
+	nPad.PaddingRight = UDim.new(0, 16)
+	nPad.Parent = nCard
+
+	local function nText(text, order, size, color, bold)
+		local l = Instance.new("TextLabel")
+		l.Size = UDim2.new(1, 0, 0, 0)
+		l.AutomaticSize = Enum.AutomaticSize.Y
+		l.BackgroundTransparency = 1
+		l.Text = text
+		l.TextWrapped = true
+		l.TextColor3 = color
+		l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+		l.TextSize = size
+		l.TextXAlignment = Enum.TextXAlignment.Center
+		l.LayoutOrder = order
+		l.Parent = nCard
+		return l
+	end
+
+	nText("Important", 1, 20, WHITE, true)
+	nText(
+		'To make "Auto Execute On Teleport" work, save this script as "' .. SCRIPT_FILE .. '" in your executor\'s workspace folder.',
+		2,
+		14,
+		Color3.fromRGB(230, 230, 230),
+		false
+	)
+	nText("Without it, the script will not run again after you change server.", 3, 12, Color3.fromRGB(160, 160, 170), false)
+	nText(autoExecStatus, 4, 11, Color3.fromRGB(160, 160, 170), false)
+
+	local nBtn = Instance.new("TextButton")
+	nBtn.Size = UDim2.new(1, 0, 0, 36)
+	nBtn.BackgroundColor3 = currentTheme:Lerp(WHITE, 0.14)
+	nBtn.Text = "Understood"
+	nBtn.TextColor3 = WHITE
+	nBtn.Font = Enum.Font.GothamBold
+	nBtn.TextSize = 14
+	nBtn.BorderSizePixel = 0
+	nBtn.AutoButtonColor = false
+	nBtn.LayoutOrder = 5
+	nBtn.Parent = nCard
+	corner(nBtn, 8)
+	addRgbStroke(nBtn, 1.5)
+	nBtn.MouseButton1Click:Connect(function()
+		acknowledged = true
+	end)
+
+	repeat
+		task.wait(0.1)
+	until acknowledged or not alive()
+
+	nCard:Destroy()
+	if not alive() then
+		return
+	end
+end
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(280, 0)
+frame.AutomaticSize = Enum.AutomaticSize.Y
+frame.Position = UDim2.new(0, 20, 0.5, -120)
+frame.BackgroundColor3 = currentTheme
+frame.BorderSizePixel = 0
+frame.ClipsDescendants = true
+frame.Visible = false -- shown after the loading screen
+frame.Parent = gui
+corner(frame, 14)
+-- No outer border on the main menu.
+
+local frameLayout = Instance.new("UIListLayout")
+frameLayout.SortOrder = Enum.SortOrder.LayoutOrder
+frameLayout.Parent = frame
+
+-- Theme handling
+local fields = {} -- text boxes that follow the theme (slightly lighter, can be transparent)
+local plainButtons = {} -- buttons that follow the theme (always solid)
+local toggleRefreshers = {} -- repaint functions of the toggles
+local header
+local userBar
+local gameWindow
+local gameHeader
+local refreshTabs
+
+local function btnColor()
+	return currentTheme:Lerp(WHITE, 0.14)
+end
+
+local function applyTheme(c)
+	currentTheme = c
+	frame.BackgroundColor3 = c
+	if header then
+		header.BackgroundColor3 = c:Lerp(Color3.new(0, 0, 0), 0.3)
+	end
+	if userBar then
+		userBar.BackgroundColor3 = c:Lerp(Color3.new(0, 0, 0), 0.3)
+	end
+	if gameWindow then
+		gameWindow.BackgroundColor3 = c
+	end
+	if gameHeader then
+		gameHeader.BackgroundColor3 = c:Lerp(Color3.new(0, 0, 0), 0.3)
+	end
+	for _, o in ipairs(fields) do
+		o.BackgroundColor3 = c:Lerp(WHITE, 0.12)
+	end
+	for _, b in ipairs(plainButtons) do
+		b.BackgroundColor3 = btnColor()
+	end
+	for _, fn in ipairs(toggleRefreshers) do
+		fn()
+	end
+	if refreshTabs then
+		refreshTabs()
+	end
+end
+
+-- Transparent background option (buttons stay solid so they remain easy to read)
+local function refreshTransparency()
+	local t = state.transparent
+	frame.BackgroundTransparency = t and 1 or 0
+	if header then
+		header.BackgroundTransparency = t and 1 or 0
+	end
+	if userBar then
+		userBar.BackgroundTransparency = t and 1 or 0
+	end
+	for _, o in ipairs(fields) do
+		o.BackgroundTransparency = t and 0.4 or 0
+	end
+end
+
+local function makePage(parentObj, order)
+	local p = Instance.new("Frame")
+	p.Size = UDim2.new(1, 0, 0, 0)
+	p.AutomaticSize = Enum.AutomaticSize.Y
+	p.BackgroundTransparency = 1
+	p.LayoutOrder = order or 0
+	p.Parent = parentObj
+	local l = Instance.new("UIListLayout")
+	l.Padding = UDim.new(0, 4)
+	l.SortOrder = Enum.SortOrder.LayoutOrder
+	l.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	l.Parent = p
+	local pad = Instance.new("UIPadding")
+	pad.PaddingTop = UDim.new(0, 8)
+	pad.PaddingBottom = UDim.new(0, 10)
+	pad.Parent = p
+	return p
+end
+
+-- Flat button with a thin border. rgb = true gives it an RGB border (used by toggles when ON).
+local function makeButton(parentObj, text, order, rgb)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, -20, 0, 28)
+	b.BackgroundColor3 = btnColor()
+	b.Text = text
+	b.TextColor3 = WHITE
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 13
+	b.BorderSizePixel = 0
+	b.AutoButtonColor = false
+	b.LayoutOrder = order or 0
+	b.Parent = parentObj
+	corner(b, 8)
+
+	local stroke, grad
+	if rgb then
+		stroke, grad = addRgbStroke(b, 1.5)
+		grad.Enabled = false
+		stroke.Color = OFF_STROKE
+	else
+		stroke = Instance.new("UIStroke")
+		stroke.Color = OFF_STROKE
+		stroke.Thickness = 1
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		stroke.Parent = b
+		plainButtons[#plainButtons + 1] = b
+	end
+
+	-- pressed look
+	local sc = Instance.new("UIScale")
+	sc.Parent = b
+	b.MouseButton1Down:Connect(function()
+		sc.Scale = 0.96
+	end)
+	b.MouseButton1Up:Connect(function()
+		sc.Scale = 1
+	end)
+	b.MouseLeave:Connect(function()
+		sc.Scale = 1
+	end)
+	return b, stroke, grad
+end
+
+-- Returns the button and a setter (set(true/false)) so toggles can control each other.
+-- "initial" restores the saved value; every change is saved to file.
+local function makeToggle(parentObj, name, order, onChange, initial)
+	local on = false
+	local b, stroke, grad = makeButton(parentObj, name .. ": OFF", order, true)
+
+	local function paint()
+		b.Text = name .. (on and "  ·  ON" or "  ·  OFF")
+		b.BackgroundColor3 = on and ON_COLOR or btnColor()
+		stroke.Color = on and Color3.fromRGB(105, 170, 150) or OFF_STROKE
+		grad.Enabled = false
+	end
+	toggleRefreshers[#toggleRefreshers + 1] = paint
+
+	local function set(v)
+		on = v
+		paint()
+		onChange(on)
+		saveSettings()
+	end
+	b.MouseButton1Click:Connect(function()
+		set(not on)
+	end)
+	if initial then
+		set(true)
+	end
+	return b, set
+end
+
+local function makeLabel(parentObj, text, order)
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -20, 0, 18)
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.TextColor3 = Color3.fromRGB(200, 200, 200)
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Font = Enum.Font.Gotham
+	l.TextSize = 12
+	l.LayoutOrder = order or 0
+	l.Parent = parentObj
+	return l
+end
+
+local function makeTextBox(parentObj, placeholder, text)
+	local t = Instance.new("TextBox")
+	t.BackgroundColor3 = currentTheme:Lerp(WHITE, 0.12)
+	t.PlaceholderText = placeholder or ""
+	t.Text = text or ""
+	t.TextColor3 = WHITE
+	t.PlaceholderColor3 = Color3.fromRGB(150, 150, 150)
+	t.Font = Enum.Font.GothamBold
+	t.TextSize = 13
+	t.BorderSizePixel = 0
+	t.ClearTextOnFocus = false
+	t.Parent = parentObj
+	corner(t, 8)
+	local st = Instance.new("UIStroke")
+	st.Color = OFF_STROKE
+	st.Thickness = 1
+	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	st.Parent = t
+	table.insert(fields, t)
+	return t
+end
+
+-- Dragging (works for mouse and touch). onTap runs if the user clicked without moving.
+local function makeDraggable(handle, target, onTap)
+	local dragging, moved, startMouse, startPos
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			moved = false
+			startMouse = input.Position
+			startPos = target.Position
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local d = input.Position - startMouse
+			if d.Magnitude > 5 then
+				moved = true
+			end
+			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+			dragging = false
+			if not moved and onTap then
+				onTap()
+			end
+		end
+	end)
+end
+
+-- Header (title + minimize)
+header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 34)
+header.BackgroundColor3 = currentTheme:Lerp(Color3.new(0, 0, 0), 0.3)
+header.BorderSizePixel = 0
+header.LayoutOrder = 1
+header.Parent = frame
+
+local titulo = Instance.new("TextLabel")
+titulo.Size = UDim2.new(1, -40, 1, 0)
+titulo.Position = UDim2.new(0, 10, 0, 0)
+titulo.BackgroundTransparency = 1
+titulo.Text = "SatisHub"
+titulo.TextColor3 = WHITE
+titulo.TextXAlignment = Enum.TextXAlignment.Left
+titulo.Font = Enum.Font.GothamBold
+titulo.TextSize = 19
+titulo.Parent = header
+
+-- RGB title
+local titleGrad = Instance.new("UIGradient")
+titleGrad.Color = RAINBOW
+titleGrad.Parent = titulo
+titleGrad.Enabled = false
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.fromOffset(24, 24)
+minBtn.Position = UDim2.new(1, -32, 0, 5)
+minBtn.BackgroundColor3 = btnColor()
+minBtn.Text = "–"
+minBtn.TextColor3 = WHITE
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 16
+minBtn.BorderSizePixel = 0
+minBtn.AutoButtonColor = false
+minBtn.Parent = header
+corner(minBtn, 6)
+plainButtons[#plainButtons + 1] = minBtn
+do
+	local st = Instance.new("UIStroke")
+	st.Color = OFF_STROKE
+	st.Thickness = 1
+	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	st.Parent = minBtn
+end
+
+makeDraggable(header, frame)
+
+-- Minimized icon (shows the photo)
+local miniIcon = Instance.new("ImageButton")
+miniIcon.Size = UDim2.fromOffset(56, 56)
+miniIcon.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+miniIcon.BorderSizePixel = 0
+miniIcon.AutoButtonColor = false
+miniIcon.ScaleType = Enum.ScaleType.Crop
+miniIcon.Visible = false
+miniIcon.Parent = gui
+corner(miniIcon, 14)
+addRgbStroke(miniIcon, 3)
+
+local miniFallback = Instance.new("TextLabel")
+miniFallback.Size = UDim2.fromScale(1, 1)
+miniFallback.BackgroundTransparency = 1
+miniFallback.Text = "S"
+miniFallback.TextColor3 = WHITE
+miniFallback.Font = Enum.Font.GothamBold
+miniFallback.TextSize = 26
+miniFallback.Parent = miniIcon
+
+local iconAsset = nil -- Minimal text icon instead of decorative photo
+if iconAsset then
+	miniIcon.Image = iconAsset
+	miniFallback.Visible = false
+end
+
+local function setMinimized(min)
+	if min then
+		miniIcon.Position = frame.Position
+		frame.Visible = false
+		miniIcon.Visible = true
+	else
+		frame.Position = miniIcon.Position
+		miniIcon.Visible = false
+		frame.Visible = true
+	end
+end
+
+minBtn.MouseButton1Click:Connect(function()
+	setMinimized(true)
+end)
+
+makeDraggable(miniIcon, miniIcon, function()
+	setMinimized(false)
+end)
+
+-- Body (everything below the header)
+local body = Instance.new("Frame")
+body.Size = UDim2.new(1, 0, 0, 0)
+body.AutomaticSize = Enum.AutomaticSize.Y
+body.BackgroundTransparency = 1
+body.LayoutOrder = 2
+body.Parent = frame
+
+local bodyLayout = Instance.new("UIListLayout")
+bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+bodyLayout.Parent = body
+
+-- Footer: user who is running the script (name + avatar)
+userBar = Instance.new("Frame")
+userBar.Size = UDim2.new(1, 0, 0, 36)
+userBar.BackgroundColor3 = currentTheme:Lerp(Color3.new(0, 0, 0), 0.3)
+userBar.BorderSizePixel = 0
+userBar.LayoutOrder = 3
+userBar.Parent = frame
+userBar.Visible = false
+
+local avatar = Instance.new("ImageLabel")
+avatar.Size = UDim2.fromOffset(26, 26)
+avatar.Position = UDim2.new(0, 8, 0.5, -13)
+avatar.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+avatar.BorderSizePixel = 0
+avatar.Parent = userBar
+corner(avatar, 13)
+addRgbStroke(avatar, 2)
+
+local userLabel = Instance.new("TextLabel")
+userLabel.Size = UDim2.new(1, -50, 1, 0)
+userLabel.Position = UDim2.new(0, 42, 0, 0)
+userLabel.BackgroundTransparency = 1
+userLabel.Text = "User: " .. Players.LocalPlayer.Name
+userLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
+userLabel.TextXAlignment = Enum.TextXAlignment.Left
+userLabel.TextTruncate = Enum.TextTruncate.AtEnd
+userLabel.Font = Enum.Font.GothamBold
+userLabel.TextSize = 12
+userLabel.Parent = userBar
+
+task.spawn(function()
+	local ok, img = pcall(function()
+		return (Players:GetUserThumbnailAsync(
+			Players.LocalPlayer.UserId,
+			Enum.ThumbnailType.HeadShot,
+			Enum.ThumbnailSize.Size100x100
+		))
+	end)
+	if ok and img then
+		avatar.Image = img
+	end
+end)
+
+-- KEY page
+local keyPage = makePage(body, 1)
+
+local caixaKey = makeTextBox(keyPage, "Enter key", "")
+caixaKey.Size = UDim2.new(1, -20, 0, 30)
+caixaKey.LayoutOrder = 1
+
+local botaoKey = makeButton(keyPage, "Verify", 2)
+
+local msgKey = makeLabel(keyPage, "", 3)
+msgKey.TextColor3 = ERROR_COLOR
+msgKey.TextXAlignment = Enum.TextXAlignment.Center
+
+-- Tabs row
+local tabsRow = Instance.new("Frame")
+tabsRow.Size = UDim2.new(1, 0, 0, 34)
+tabsRow.BackgroundTransparency = 1
+tabsRow.LayoutOrder = 2
+tabsRow.Visible = false
+tabsRow.Parent = body
+
+local tabsPad = Instance.new("UIPadding")
+tabsPad.PaddingLeft = UDim.new(0, 10)
+tabsPad.PaddingRight = UDim.new(0, 10)
+tabsPad.PaddingTop = UDim.new(0, 6)
+tabsPad.Parent = tabsRow
+
+local tabsLayout = Instance.new("UIListLayout")
+tabsLayout.FillDirection = Enum.FillDirection.Horizontal
+tabsLayout.Padding = UDim.new(0, 6)
+tabsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+tabsLayout.Parent = tabsRow
+
+local tabInfo = {} -- [key] = { btn, stroke, grad }
+local activeTab = "main"
+
+local function makeTab(text, order, key)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0.25, -5, 1, -6)
+	b.BackgroundColor3 = currentTheme:Lerp(WHITE, 0.08)
+	b.Text = text
+	b.TextColor3 = WHITE
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.BorderSizePixel = 0
+	b.AutoButtonColor = false
+	b.LayoutOrder = order
+	b.Parent = tabsRow
+	corner(b, 8)
+	local stroke, grad = addRgbStroke(b, 1.5)
+	tabInfo[key] = { btn = b, stroke = stroke, grad = grad }
+	return b
+end
+
+local tabMain = makeTab("Main", 1, "main")
+local tabPlayer = makeTab("Player", 2, "player")
+local tabSettings = makeTab("Settings", 3, "settings")
+local tabAbout = makeTab("About", 4, "about")
+
+refreshTabs = function()
+	for key, info in pairs(tabInfo) do
+		local active = (key == activeTab)
+		info.btn.BackgroundColor3 = currentTheme:Lerp(WHITE, active and 0.22 or 0.08)
+		info.btn.TextColor3 = active and WHITE or Color3.fromRGB(170, 170, 175)
+		info.grad.Enabled = false
+		info.stroke.Color = active and WHITE or OFF_STROKE
+	end
+end
+
+-- MAIN page
+local mainPage = makePage(body, 3)
+mainPage.Visible = false
+
+local setAutoCard, setRandomCard
+local _
+
+makeToggle(mainPage, "Auto Start", 1, function(v)
+	state.autoStart = v
+end, state.autoStart)
+
+makeToggle(mainPage, "Auto Skip Wave", 2, function(v)
+	state.autoSkip = v
+end, state.autoSkip)
+
+makeToggle(mainPage, "Auto Replay", 3, function(v)
+	state.autoReplay = v
+end, state.autoReplay)
+
+-- Auto Select Card and Random Card are mutually exclusive:
+-- turning one on turns the other one off.
+
+_, setAutoCard = makeToggle(mainPage, "Auto Select Card", 4, function(v)
+	state.autoCard = v
+	if v and state.randomCard and setRandomCard then
+		setRandomCard(false)
+	end
+end, state.autoCard)
+
+_, setRandomCard = makeToggle(mainPage, "Random Card (1-3)", 5, function(v)
+	state.randomCard = v
+	if v and state.autoCard and setAutoCard then
+		setAutoCard(false)
+	end
+end, state.randomCard)
+
+local optRow = Instance.new("Frame")
+optRow.Size = UDim2.new(1, -20, 0, 26)
+optRow.BackgroundTransparency = 1
+optRow.LayoutOrder = 6
+optRow.Parent = mainPage
+
+local optLabel = makeLabel(optRow, "Card option:", 0)
+optLabel.Size = UDim2.new(0.6, 0, 1, 0)
+
+local caixaOpcao = makeTextBox(optRow, "2", state.cardOption)
+caixaOpcao.Size = UDim2.new(0, 60, 1, 0)
+caixaOpcao.Position = UDim2.new(1, -60, 0, 0)
+
+caixaOpcao.FocusLost:Connect(function()
+	local t = caixaOpcao.Text:gsub("%s+", "")
+	if t == "" then
+		t = "2"
+	end
+	state.cardOption = t
+	caixaOpcao.Text = t
+	saveSettings()
+end)
+
+makeToggle(mainPage, "FPS BOOST", 7, function(v)
+	black.Visible = v
+	pcall(function()
+		RunService:Set3dRenderingEnabled(not v)
+	end)
+end)
+
+makeToggle(mainPage, "Auto Join Event", 8, function(v)
+	state.autoJoinEvent = v
+end, state.autoJoinEvent)
+
+makeToggle(mainPage, "Random Place Units", 9, function(v)
+	state.randomPlace = v
+end, state.randomPlace)
+
+local radiusRow = Instance.new("Frame")
+radiusRow.Size = UDim2.new(1, -20, 0, 26)
+radiusRow.BackgroundTransparency = 1
+radiusRow.LayoutOrder = 10
+radiusRow.Parent = mainPage
+
+local radiusLabel = makeLabel(radiusRow, "Place radius (studs):", 0)
+radiusLabel.Size = UDim2.new(0.6, 0, 1, 0)
+
+local caixaRadius = makeTextBox(radiusRow, "15", state.placeRadius)
+caixaRadius.Size = UDim2.new(0, 60, 1, 0)
+caixaRadius.Position = UDim2.new(1, -60, 0, 0)
+
+caixaRadius.FocusLost:Connect(function()
+	local n = tonumber(caixaRadius.Text)
+	if not n or n < 0 then
+		n = 15
+	end
+	state.placeRadius = tostring(n)
+	caixaRadius.Text = state.placeRadius
+	saveSettings()
+end)
+
+local caixaUnits = makeTextBox(mainPage, "Unit IDs (optional, comma separated)", state.unitIds)
+caixaUnits.Size = UDim2.new(1, -20, 0, 28)
+caixaUnits.LayoutOrder = 11
+caixaUnits.TextSize = 11
+
+caixaUnits.FocusLost:Connect(function()
+	state.unitIds = caixaUnits.Text
+	saveSettings()
+end)
+
+local placeStatus = makeLabel(mainPage, "Auto Place: scanning unit IDs...", 12)
+placeStatus.TextSize = 11
+
+local scanBtn = makeButton(mainPage, "Scan Units", 13)
+scanBtn.MouseButton1Click:Connect(function()
+	scanBtn.Text = "Scanning..."
+	task.spawn(function()
+		local found = scanUnitIds(true)
+		scanBtn.Text = ("Found %d new unit ID(s)"):format(found)
+		task.wait(1.5)
+		scanBtn.Text = "Scan Units"
+	end)
+end)
+
+makeToggle(mainPage, "Auto Upgrade Units", 14, function(v)
+	state.autoUpgrade = v
+end, state.autoUpgrade)
+
+-- PLAYER page (ESP + Noclip + mini games)
+local setEsp, setNoclip
+
+do
+	local LocalPlayer = Players.LocalPlayer
+	local ESP_COLOR = Color3.fromRGB(255, 70, 70)
+
+	local espFolder = Instance.new("Folder")
+	espFolder.Name = "SatisHubESP"
+	espFolder.Parent = parent
+
+	local espEnabled = false
+	local espObjects = {} -- [player] = { highlight, billboard, label }
+
+	local function removeEsp(plr)
+		local o = espObjects[plr]
+		if o then
+			pcall(function()
+				o.highlight:Destroy()
+				o.billboard:Destroy()
+			end)
+			espObjects[plr] = nil
+		end
+	end
+
+	local function applyEsp(plr)
+		if not espEnabled or plr == LocalPlayer then
+			return
+		end
+		local char = plr.Character
+		if not char then
+			return
+		end
+		local root = char:FindFirstChild("HumanoidRootPart") or char:WaitForChild("HumanoidRootPart", 5)
+		if not root or not espEnabled then
+			return
+		end
+		removeEsp(plr)
+
+		local hl = Instance.new("Highlight")
+		hl.Name = "SatisESP"
+		hl.Adornee = char
+		hl.FillColor = ESP_COLOR
+		hl.FillTransparency = 0.6
+		hl.OutlineColor = Color3.new(1, 1, 1)
+		hl.OutlineTransparency = 0
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Parent = espFolder
+
+		local bb = Instance.new("BillboardGui")
+		bb.Name = "SatisESPLabel"
+		bb.Adornee = root
+		bb.AlwaysOnTop = true
+		bb.Size = UDim2.fromOffset(140, 20)
+		bb.StudsOffset = Vector3.new(0, 3.5, 0)
+		bb.Parent = espFolder
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.fromScale(1, 1)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = plr.Name
+		lbl.TextColor3 = Color3.new(1, 1, 1)
+		lbl.TextStrokeTransparency = 0.3
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextSize = 13
+		lbl.Parent = bb
+
+		espObjects[plr] = { highlight = hl, billboard = bb, label = lbl }
+	end
+
+	local function trackPlayer(plr)
+		if plr == LocalPlayer then
+			return
+		end
+		plr.CharacterAdded:Connect(function()
+			task.spawn(applyEsp, plr)
+		end)
+	end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		trackPlayer(plr)
+	end
+	Players.PlayerAdded:Connect(trackPlayer)
+	Players.PlayerRemoving:Connect(removeEsp)
+
+	setEsp = function(v)
+		espEnabled = v
+		if v then
+			for _, plr in ipairs(Players:GetPlayers()) do
+				task.spawn(applyEsp, plr)
+			end
+		else
+			for plr in pairs(espObjects) do
+				removeEsp(plr)
+			end
+		end
+	end
+
+	-- Keeps the distance shown on each name up to date
+	task.spawn(function()
+		while alive() do
+			task.wait(0.25)
+			if espEnabled then
+				local myChar = LocalPlayer.Character
+				local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+				for plr, o in pairs(espObjects) do
+					local char = plr.Character
+					local root = char and char:FindFirstChild("HumanoidRootPart")
+					if myRoot and root then
+						o.label.Text = plr.Name .. " [" .. math.floor((root.Position - myRoot.Position).Magnitude) .. "m]"
+					end
+				end
+			end
+		end
+	end)
+
+	-- Noclip: turns collisions off on your character while enabled
+	local noclipConn = nil
+	local noclipParts = {}
+
+	setNoclip = function(v)
+		if v then
+			if noclipConn then
+				return
+			end
+			noclipConn = RunService.Stepped:Connect(function()
+				local char = LocalPlayer.Character
+				if not char then
+					return
+				end
+				for _, part in ipairs(char:GetDescendants()) do
+					if part:IsA("BasePart") and part.CanCollide then
+						noclipParts[part] = true
+						part.CanCollide = false
+					end
+				end
+			end)
+		else
+			if noclipConn then
+				noclipConn:Disconnect()
+				noclipConn = nil
+			end
+			for part in pairs(noclipParts) do
+				if part.Parent then
+					part.CanCollide = true
+				end
+			end
+			noclipParts = {}
+		end
+	end
+end
+
+local playerPage = makePage(body, 5)
+playerPage.Visible = false
+
+makeToggle(playerPage, "ESP", 1, function(v)
+	setEsp(v)
+end)
+
+makeToggle(playerPage, "Noclip", 2, function(v)
+	setNoclip(v)
+end)
+
+-- ===== MINI GAMES (Player tab) =====
+-- Small Lua games that run inside the hub GUI. They do not touch the game itself.
+local gameTitle, gameContent, gameBackBtn, gameCloseBtn
+local stopCurrentGame
+local gameSession = 0
+
+gameWindow = Instance.new("Frame")
+gameWindow.Name = "SatisHubGames"
+gameWindow.Size = UDim2.fromOffset(360, 430)
+gameWindow.Position = UDim2.new(0.5, -180, 0.5, -215)
+gameWindow.BackgroundColor3 = currentTheme
+gameWindow.BorderSizePixel = 0
+gameWindow.Visible = false
+gameWindow.ZIndex = 30
+gameWindow.Parent = gui
+corner(gameWindow, 14)
+addRgbStroke(gameWindow, 3)
+
+gameHeader = Instance.new("Frame")
+gameHeader.Size = UDim2.new(1, 0, 0, 36)
+gameHeader.BackgroundColor3 = currentTheme:Lerp(Color3.new(0, 0, 0), 0.3)
+gameHeader.BorderSizePixel = 0
+gameHeader.ZIndex = 31
+gameHeader.Parent = gameWindow
+
+gameTitle = Instance.new("TextLabel")
+gameTitle.Size = UDim2.new(1, -100, 1, 0)
+gameTitle.Position = UDim2.fromOffset(12, 0)
+gameTitle.BackgroundTransparency = 1
+gameTitle.Text = "Mini Games"
+gameTitle.TextColor3 = WHITE
+gameTitle.TextXAlignment = Enum.TextXAlignment.Left
+gameTitle.Font = Enum.Font.GothamBold
+gameTitle.TextSize = 16
+gameTitle.ZIndex = 32
+gameTitle.Parent = gameHeader
+
+gameBackBtn = Instance.new("TextButton")
+gameBackBtn.Size = UDim2.fromOffset(28, 26)
+gameBackBtn.Position = UDim2.new(1, -68, 0, 5)
+gameBackBtn.BackgroundColor3 = btnColor()
+gameBackBtn.Text = "←"
+gameBackBtn.TextColor3 = WHITE
+gameBackBtn.Font = Enum.Font.GothamBold
+gameBackBtn.TextSize = 16
+gameBackBtn.BorderSizePixel = 0
+gameBackBtn.AutoButtonColor = false
+gameBackBtn.Visible = false
+gameBackBtn.ZIndex = 32
+gameBackBtn.Parent = gameHeader
+corner(gameBackBtn, 6)
+plainButtons[#plainButtons + 1] = gameBackBtn
+
+gameCloseBtn = Instance.new("TextButton")
+gameCloseBtn.Size = UDim2.fromOffset(28, 26)
+gameCloseBtn.Position = UDim2.new(1, -34, 0, 5)
+gameCloseBtn.BackgroundColor3 = btnColor()
+gameCloseBtn.Text = "X"
+gameCloseBtn.TextColor3 = WHITE
+gameCloseBtn.Font = Enum.Font.GothamBold
+gameCloseBtn.TextSize = 14
+gameCloseBtn.BorderSizePixel = 0
+gameCloseBtn.AutoButtonColor = false
+gameCloseBtn.ZIndex = 32
+gameCloseBtn.Parent = gameHeader
+corner(gameCloseBtn, 6)
+plainButtons[#plainButtons + 1] = gameCloseBtn
+
+for _, b in ipairs({ gameBackBtn, gameCloseBtn }) do
+	local st = Instance.new("UIStroke")
+	st.Color = OFF_STROKE
+	st.Thickness = 1
+	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	st.Parent = b
+end
+
+gameContent = Instance.new("Frame")
+gameContent.Name = "Content"
+gameContent.Position = UDim2.fromOffset(0, 36)
+gameContent.Size = UDim2.new(1, 0, 1, -36)
+gameContent.BackgroundTransparency = 1
+gameContent.ClipsDescendants = true
+gameContent.ZIndex = 31
+gameContent.Parent = gameWindow
+
+makeDraggable(gameHeader, gameWindow)
+
+local function clearGameContent()
+	if stopCurrentGame then
+		local fn = stopCurrentGame
+		stopCurrentGame = nil
+		if env.SatisHubGameCleanup == fn then
+			env.SatisHubGameCleanup = nil
+		end
+		pcall(fn)
+	end
+	for _, child in ipairs(gameContent:GetChildren()) do
+		child:Destroy()
+	end
+end
+
+local function setGameCleanup(fn)
+	stopCurrentGame = fn
+	env.SatisHubGameCleanup = fn
+end
+
+local function gameLabel(parentObj, text, size, position, textSize, color, bold)
+	local l = Instance.new("TextLabel")
+	l.Size = size
+	l.Position = position
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.TextColor3 = color or WHITE
+	l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+	l.TextSize = textSize or 13
+	l.TextWrapped = true
+	l.ZIndex = 32
+	l.Parent = parentObj
+	return l
+end
+
+local function gameButton(parentObj, text, size, position, color)
+	local b = Instance.new("TextButton")
+	b.Size = size
+	b.Position = position
+	b.BackgroundColor3 = color or Color3.fromRGB(45, 48, 60)
+	b.Text = text
+	b.TextColor3 = WHITE
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 13
+	b.BorderSizePixel = 0
+	b.AutoButtonColor = false
+	b.ZIndex = 32
+	b.Parent = parentObj
+	corner(b, 8)
+	local st = Instance.new("UIStroke")
+	st.Color = OFF_STROKE
+	st.Thickness = 1
+	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	st.Parent = b
+	return b
+end
+
+local function showGameOver(parentObj, titleText, subtitleText, onRestart)
+	local overlay = Instance.new("Frame")
+	overlay.Size = UDim2.fromScale(1, 1)
+	overlay.BackgroundColor3 = Color3.new(0, 0, 0)
+	overlay.BackgroundTransparency = 0.35
+	overlay.BorderSizePixel = 0
+	overlay.ZIndex = 40
+	overlay.Parent = parentObj
+	corner(overlay, 8)
+
+	local t = gameLabel(overlay, titleText, UDim2.new(1, -20, 0, 30), UDim2.new(0, 10, 0.5, -55), 22, WHITE, true)
+	t.ZIndex = 41
+	t.TextXAlignment = Enum.TextXAlignment.Center
+
+	local s = gameLabel(overlay, subtitleText, UDim2.new(1, -20, 0, 24), UDim2.new(0, 10, 0.5, -20), 14, Color3.fromRGB(220, 220, 220), false)
+	s.ZIndex = 41
+	s.TextXAlignment = Enum.TextXAlignment.Center
+
+	local b = gameButton(overlay, "Play Again", UDim2.fromOffset(130, 34), UDim2.new(0.5, -65, 0.5, 15))
+	b.ZIndex = 41
+	b.MouseButton1Click:Connect(onRestart)
+	return overlay
+end
+
+local gameActionName = "SatisHubMiniGame"
+
+local function bindGameKeys(keys)
+	local cas = game:GetService("ContextActionService")
+	pcall(function()
+		cas:BindActionAtPriority(gameActionName, function()
+			return Enum.ContextActionResult.Sink
+		end, false, 3000, table.unpack(keys))
+	end)
+end
+
+local function unbindGameKeys()
+	local cas = game:GetService("ContextActionService")
+	pcall(function()
+		cas:UnbindAction(gameActionName)
+	end)
+end
+
+local function keyDown(...)
+	for _, key in ipairs({ ... }) do
+		if UserInputService:IsKeyDown(key) then
+			return true
+		end
+	end
+	return false
+end
+
+-- ===== Snake =====
+local function startSnake()
+	clearGameContent()
+	gameTitle.Text = "Snake"
+	gameBackBtn.Visible = true
+	local session = gameSession + 1
+	gameSession = session
+
+	local running = true
+	local gridSize = 15
+	local cellSize = 20
+
+	local scoreLabel = gameLabel(gameContent, "Score: 0", UDim2.new(1, -20, 0, 24), UDim2.new(0, 10, 0, 8), 14, WHITE, true)
+	scoreLabel.TextXAlignment = Enum.TextXAlignment.Center
+
+	local grid = Instance.new("Frame")
+	grid.Size = UDim2.fromOffset(gridSize * cellSize, gridSize * cellSize)
+	grid.Position = UDim2.new(0.5, -(gridSize * cellSize) / 2, 0, 40)
+	grid.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+	grid.BorderSizePixel = 0
+	grid.ClipsDescendants = true
+	grid.ZIndex = 32
+	grid.Parent = gameContent
+	corner(grid, 8)
+
+	local cells = {}
+	for y = 1, gridSize do
+		cells[y] = {}
+		for x = 1, gridSize do
+			local c = Instance.new("Frame")
+			c.Size = UDim2.fromOffset(cellSize - 1, cellSize - 1)
+			c.Position = UDim2.fromOffset((x - 1) * cellSize, (y - 1) * cellSize)
+			c.BackgroundColor3 = Color3.fromRGB(24, 27, 36)
+			c.BorderSizePixel = 0
+			c.ZIndex = 33
+			c.Parent = grid
+			cells[y][x] = c
+		end
+	end
+
+	local snake = { { x = 8, y = 8 }, { x = 7, y = 8 }, { x = 6, y = 8 } }
+	local dir = { x = 1, y = 0 }
+	local nextDir = { x = 1, y = 0 }
+	local food = { x = 12, y = 8 }
+	local score = 0
+
+	local function render()
+		for y = 1, gridSize do
+			for x = 1, gridSize do
+				cells[y][x].BackgroundColor3 = Color3.fromRGB(24, 27, 36)
+			end
+		end
+		cells[food.y][food.x].BackgroundColor3 = Color3.fromRGB(255, 90, 90)
+		for i, p in ipairs(snake) do
+			if p.x >= 1 and p.x <= gridSize and p.y >= 1 and p.y <= gridSize then
+				cells[p.y][p.x].BackgroundColor3 = (i == 1) and Color3.fromRGB(90, 255, 140) or Color3.fromRGB(40, 200, 100)
+			end
+		end
+	end
+
+	local function placeFood()
+		local free = {}
+		local occupied = {}
+		for _, p in ipairs(snake) do
+			occupied[p.y * 100 + p.x] = true
+		end
+		for y = 1, gridSize do
+			for x = 1, gridSize do
+				if not occupied[y * 100 + x] then
+					free[#free + 1] = { x = x, y = y }
+				end
+			end
+		end
+		if #free > 0 then
+			food = free[math.random(1, #free)]
+		end
+	end
+
+	local function gameOver()
+		running = false
+		showGameOver(grid, "Game Over", "Score: " .. score, function()
+			if gameSession == session then
+				startSnake()
+			end
+		end)
+	end
+
+	local function step()
+		if not running then
+			return
+		end
+		dir = nextDir
+		local head = { x = snake[1].x + dir.x, y = snake[1].y + dir.y }
+		if head.x < 1 or head.x > gridSize or head.y < 1 or head.y > gridSize then
+			gameOver()
+			return
+		end
+		local eating = (head.x == food.x and head.y == food.y)
+		local limit = eating and #snake or (#snake - 1)
+		for i = 1, limit do
+			if snake[i].x == head.x and snake[i].y == head.y then
+				gameOver()
+				return
+			end
+		end
+		table.insert(snake, 1, head)
+		if eating then
+			score = score + 1
+			scoreLabel.Text = "Score: " .. score
+			placeFood()
+		else
+			table.remove(snake)
+		end
+		render()
+	end
+
+	render()
+
+	local inputConn = UserInputService.InputBegan:Connect(function(input)
+		local focused = UserInputService:GetFocusedTextBox()
+		if focused and focused.Parent and focused.Parent.Visible then
+			return
+		end
+		local key = input.KeyCode
+		local newDir
+		if key == Enum.KeyCode.W or key == Enum.KeyCode.Up then
+			newDir = { x = 0, y = -1 }
+		elseif key == Enum.KeyCode.S or key == Enum.KeyCode.Down then
+			newDir = { x = 0, y = 1 }
+		elseif key == Enum.KeyCode.A or key == Enum.KeyCode.Left then
+			newDir = { x = -1, y = 0 }
+		elseif key == Enum.KeyCode.D or key == Enum.KeyCode.Right then
+			newDir = { x = 1, y = 0 }
+		end
+		if newDir and not (newDir.x == -dir.x and newDir.y == -dir.y) then
+			nextDir = newDir
+		end
+	end)
+
+	-- On-screen arrows (mobile)
+	local pad = Instance.new("Frame")
+	pad.Size = UDim2.fromOffset(180, 32)
+	pad.Position = UDim2.new(0.5, -90, 1, -42)
+	pad.BackgroundTransparency = 1
+	pad.ZIndex = 32
+	pad.Parent = gameContent
+	local padLayout = Instance.new("UIListLayout")
+	padLayout.FillDirection = Enum.FillDirection.Horizontal
+	padLayout.Padding = UDim.new(0, 6)
+	padLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	padLayout.Parent = pad
+	local arrows = {
+		{ "←", -1, 0 },
+		{ "↑", 0, -1 },
+		{ "↓", 0, 1 },
+		{ "→", 1, 0 },
+	}
+	for i, a in ipairs(arrows) do
+		local b = gameButton(pad, a[1], UDim2.fromOffset(40, 32), UDim2.fromOffset(0, 0))
+		b.TextSize = 18
+		b.LayoutOrder = i
+		b.MouseButton1Click:Connect(function()
+			local newDir = { x = a[2], y = a[3] }
+			if not (newDir.x == -dir.x and newDir.y == -dir.y) then
+				nextDir = newDir
+			end
+		end)
+	end
+
+	bindGameKeys({ Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D, Enum.KeyCode.Up, Enum.KeyCode.Down, Enum.KeyCode.Left, Enum.KeyCode.Right })
+
+	task.spawn(function()
+		while running and gameSession == session do
+			task.wait(0.16)
+			step()
+		end
+	end)
+
+	setGameCleanup(function()
+		running = false
+		inputConn:Disconnect()
+		unbindGameKeys()
+	end)
+end
+
+-- ===== Pong =====
+local function startPong()
+	clearGameContent()
+	gameTitle.Text = "Pong"
+	gameBackBtn.Visible = true
+	local session = gameSession + 1
+	gameSession = session
+
+	local running = true
+	local W, H = 320, 220
+
+	local scoreLabel = gameLabel(gameContent, "You 0  x  0 CPU", UDim2.new(1, -20, 0, 24), UDim2.new(0, 10, 0, 8), 14, WHITE, true)
+	scoreLabel.TextXAlignment = Enum.TextXAlignment.Center
+
+	local canvas = Instance.new("Frame")
+	canvas.Size = UDim2.fromOffset(W, H)
+	canvas.Position = UDim2.new(0.5, -W / 2, 0, 42)
+	canvas.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+	canvas.BorderSizePixel = 0
+	canvas.ClipsDescendants = true
+	canvas.ZIndex = 32
+	canvas.Parent = gameContent
+	corner(canvas, 8)
+
+	local paddleW, paddleH = 8, 48
+	local playerPaddle = Instance.new("Frame")
+	playerPaddle.Size = UDim2.fromOffset(paddleW, paddleH)
+	playerPaddle.BackgroundColor3 = Color3.fromRGB(90, 255, 140)
+	playerPaddle.BorderSizePixel = 0
+	playerPaddle.ZIndex = 33
+	playerPaddle.Parent = canvas
+	corner(playerPaddle, 3)
+
+	local aiPaddle = Instance.new("Frame")
+	aiPaddle.Size = UDim2.fromOffset(paddleW, paddleH)
+	aiPaddle.BackgroundColor3 = Color3.fromRGB(255, 120, 120)
+	aiPaddle.BorderSizePixel = 0
+	aiPaddle.ZIndex = 33
+	aiPaddle.Parent = canvas
+	corner(aiPaddle, 3)
+
+	local ball = Instance.new("Frame")
+	ball.Size = UDim2.fromOffset(10, 10)
+	ball.BackgroundColor3 = WHITE
+	ball.BorderSizePixel = 0
+	ball.ZIndex = 33
+	ball.Parent = canvas
+	corner(ball, 5)
+
+	local playerY = H / 2 - paddleH / 2
+	local aiY = playerY
+	local targetPlayerY = playerY
+	local ballPos = Vector2.new(W / 2 - 5, H / 2 - 5)
+	local ballVel = Vector2.new(150, 100)
+	local playerScore, aiScore = 0, 0
+
+	local function resetBall(direction)
+		ballPos = Vector2.new(W / 2 - 5, H / 2 - 5)
+		ballVel = Vector2.new(160 * direction, math.random(-80, 80))
+		if math.abs(ballVel.Y) < 40 then
+			ballVel = Vector2.new(ballVel.X, 60)
+		end
+	end
+
+	local function updateScore()
+		scoreLabel.Text = ("You %d  x  %d CPU"):format(playerScore, aiScore)
+	end
+
+	local function finish()
+		running = false
+		local won = playerScore > aiScore
+		showGameOver(canvas, won and "You win!" or "CPU wins", ("%d x %d"):format(playerScore, aiScore), function()
+			if gameSession == session then
+				startPong()
+			end
+		end)
+	end
+
+	local inputConn = UserInputService.InputChanged:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local abs = canvas.AbsolutePosition
+		local relY = input.Position.Y - abs.Y
+		targetPlayerY = math.clamp(relY - paddleH / 2, 0, H - paddleH)
+	end)
+
+	bindGameKeys({ Enum.KeyCode.W, Enum.KeyCode.S, Enum.KeyCode.Up, Enum.KeyCode.Down })
+
+	task.spawn(function()
+		while running and gameSession == session do
+			local dt = RunService.RenderStepped:Wait()
+			if not running then
+				break
+			end
+			local speed = 260
+			if keyDown(Enum.KeyCode.W, Enum.KeyCode.Up) then
+				targetPlayerY = math.clamp(targetPlayerY - speed * dt, 0, H - paddleH)
+			elseif keyDown(Enum.KeyCode.S, Enum.KeyCode.Down) then
+				targetPlayerY = math.clamp(targetPlayerY + speed * dt, 0, H - paddleH)
+			end
+			playerY = playerY + (targetPlayerY - playerY) * math.min(1, dt * 20)
+
+			local aiTarget = ballPos.Y - paddleH / 2
+			local aiSpeed = 150
+			if aiTarget > aiY then
+				aiY = math.min(aiY + aiSpeed * dt, aiTarget)
+			else
+				aiY = math.max(aiY - aiSpeed * dt, aiTarget)
+			end
+			aiY = math.clamp(aiY, 0, H - paddleH)
+
+			ballPos = ballPos + ballVel * dt
+			if ballPos.Y <= 0 then
+				ballPos = Vector2.new(ballPos.X, 0)
+				ballVel = Vector2.new(ballVel.X, math.abs(ballVel.Y))
+			end
+			if ballPos.Y >= H - 10 then
+				ballPos = Vector2.new(ballPos.X, H - 10)
+				ballVel = Vector2.new(ballVel.X, -math.abs(ballVel.Y))
+			end
+
+			if ballVel.X < 0 and ballPos.X <= 10 + paddleW and ballPos.X >= 0 then
+				if ballPos.Y + 10 >= playerY and ballPos.Y <= playerY + paddleH then
+					ballPos = Vector2.new(10 + paddleW, ballPos.Y)
+					local rel = ((ballPos.Y + 5) - (playerY + paddleH / 2)) / (paddleH / 2)
+					ballVel = Vector2.new(math.abs(ballVel.X) * 1.05, rel * 220)
+					if math.abs(ballVel.X) > 420 then
+						ballVel = Vector2.new(420, ballVel.Y)
+					end
+				end
+			end
+
+			if ballVel.X > 0 and ballPos.X + 10 >= W - 10 - paddleW and ballPos.X <= W - 10 then
+				if ballPos.Y + 10 >= aiY and ballPos.Y <= aiY + paddleH then
+					ballPos = Vector2.new(W - 10 - paddleW - 10, ballPos.Y)
+					local rel = ((ballPos.Y + 5) - (aiY + paddleH / 2)) / (paddleH / 2)
+					ballVel = Vector2.new(-math.abs(ballVel.X) * 1.05, rel * 220)
+					if math.abs(ballVel.X) > 420 then
+						ballVel = Vector2.new(-420, ballVel.Y)
+					end
+				end
+			end
+
+			if ballPos.X < -10 then
+				aiScore = aiScore + 1
+				updateScore()
+				if aiScore >= 5 then
+					finish()
+					break
+				end
+				resetBall(1)
+			elseif ballPos.X > W + 10 then
+				playerScore = playerScore + 1
+				updateScore()
+				if playerScore >= 5 then
+					finish()
+					break
+				end
+				resetBall(-1)
+			end
+
+			playerPaddle.Position = UDim2.fromOffset(10, playerY)
+			aiPaddle.Position = UDim2.fromOffset(W - 10 - paddleW, aiY)
+			ball.Position = UDim2.fromOffset(ballPos.X, ballPos.Y)
+		end
+	end)
+
+	setGameCleanup(function()
+		running = false
+		inputConn:Disconnect()
+		unbindGameKeys()
+	end)
+end
+
+-- ===== Memory =====
+local function startMemory()
+	clearGameContent()
+	gameTitle.Text = "Memory"
+	gameBackBtn.Visible = true
+	local session = gameSession + 1
+	gameSession = session
+
+	local running = true
+	local accepting = false
+	local sequence = {}
+	local inputIndex = 1
+	local level = 0
+
+	local status = gameLabel(gameContent, "Watch the sequence...", UDim2.new(1, -20, 0, 24), UDim2.new(0, 10, 0, 8), 14, WHITE, true)
+	status.TextXAlignment = Enum.TextXAlignment.Center
+
+	local grid = Instance.new("Frame")
+	grid.Size = UDim2.fromOffset(260, 220)
+	grid.Position = UDim2.new(0.5, -130, 0, 48)
+	grid.BackgroundTransparency = 1
+	grid.ZIndex = 32
+	grid.Parent = gameContent
+
+	local colors = {
+		Color3.fromRGB(230, 70, 70),
+		Color3.fromRGB(70, 200, 120),
+		Color3.fromRGB(70, 130, 230),
+		Color3.fromRGB(230, 200, 70),
+	}
+	local positions = {
+		UDim2.fromOffset(0, 0),
+		UDim2.fromOffset(135, 0),
+		UDim2.fromOffset(0, 115),
+		UDim2.fromOffset(135, 115),
+	}
+	local buttons = {}
+
+	local function flash(i, duration)
+		local original = colors[i]
+		buttons[i].BackgroundColor3 = original:Lerp(WHITE, 0.55)
+		task.delay(duration, function()
+			if buttons[i] and buttons[i].Parent then
+				buttons[i].BackgroundColor3 = original
+			end
+		end)
+	end
+
+	local showSequence
+	showSequence = function()
+		accepting = false
+		inputIndex = 1
+		status.Text = "Watch..."
+		task.spawn(function()
+			task.wait(0.5)
+			for _, idx in ipairs(sequence) do
+				if not running or gameSession ~= session then
+					return
+				end
+				flash(idx, 0.35)
+				task.wait(0.55)
+			end
+			if running and gameSession == session then
+				status.Text = "Your turn!"
+				accepting = true
+			end
+		end)
+	end
+
+	for i = 1, 4 do
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.fromOffset(125, 105)
+		b.Position = positions[i]
+		b.BackgroundColor3 = colors[i]
+		b.Text = ""
+		b.BorderSizePixel = 0
+		b.AutoButtonColor = false
+		b.ZIndex = 33
+		b.Parent = grid
+		corner(b, 10)
+		local st = Instance.new("UIStroke")
+		st.Color = Color3.fromRGB(20, 20, 26)
+		st.Thickness = 2
+		st.Parent = b
+		buttons[i] = b
+		b.MouseButton1Click:Connect(function()
+			if not running or not accepting then
+				return
+			end
+			if i == sequence[inputIndex] then
+				flash(i, 0.18)
+				inputIndex = inputIndex + 1
+				if inputIndex > #sequence then
+					accepting = false
+					level = level + 1
+					status.Text = "Level " .. level .. "! Next..."
+					task.delay(0.7, function()
+						if running and gameSession == session then
+							sequence[#sequence + 1] = math.random(1, 4)
+							showSequence()
+						end
+					end)
+				end
+			else
+				running = false
+				accepting = false
+				status.Text = "Wrong! Score: " .. level
+				showGameOver(grid, "Game Over", "Level reached: " .. level, function()
+					if gameSession == session then
+						startMemory()
+					end
+				end)
+			end
+		end)
+	end
+
+	sequence = { math.random(1, 4) }
+	showSequence()
+
+	setGameCleanup(function()
+		running = false
+		accepting = false
+	end)
+end
+
+-- ===== Tic-Tac-Toe =====
+local function startTicTacToe()
+	clearGameContent()
+	gameTitle.Text = "Tic-Tac-Toe"
+	gameBackBtn.Visible = true
+	local session = gameSession + 1
+	gameSession = session
+
+	local running = true
+	local status = gameLabel(gameContent, "You are X. Your turn!", UDim2.new(1, -20, 0, 24), UDim2.new(0, 10, 0, 8), 14, WHITE, true)
+	status.TextXAlignment = Enum.TextXAlignment.Center
+
+	local grid = Instance.new("Frame")
+	grid.Size = UDim2.fromOffset(270, 270)
+	grid.Position = UDim2.new(0.5, -135, 0, 42)
+	grid.BackgroundTransparency = 1
+	grid.ZIndex = 32
+	grid.Parent = gameContent
+
+	local board = {}
+	local cells = {}
+	local gameOver = false
+	local playerTurn = true
+
+	local function checkWinner(b)
+		local lines = {
+			{ 1, 2, 3 }, { 4, 5, 6 }, { 7, 8, 9 },
+			{ 1, 4, 7 }, { 2, 5, 8 }, { 3, 6, 9 },
+			{ 1, 5, 9 }, { 3, 5, 7 },
+		}
+		for _, l in ipairs(lines) do
+			if b[l[1]] and b[l[1]] == b[l[2]] and b[l[2]] == b[l[3]] then
+				return b[l[1]]
+			end
+		end
+		for i = 1, 9 do
+			if not b[i] then
+				return nil
+			end
+		end
+		return "draw"
+	end
+
+	local function finish(result)
+		gameOver = true
+		running = false
+		local title
+		if result == "X" then
+			title = "You win!"
+		elseif result == "O" then
+			title = "CPU wins"
+		else
+			title = "Draw"
+		end
+		showGameOver(grid, title, "Tic-Tac-Toe", function()
+			if gameSession == session then
+				startTicTacToe()
+			end
+		end)
+	end
+
+	local function aiMove()
+		if gameOver or not running then
+			return
+		end
+		local function findMove(mark)
+			for i = 1, 9 do
+				if not board[i] then
+					board[i] = mark
+					local w = checkWinner(board)
+					board[i] = nil
+					if w == mark then
+						return i
+					end
+				end
+			end
+			return nil
+		end
+		local move = findMove("O") or findMove("X")
+		if not move then
+			if not board[5] then
+				move = 5
+			else
+				local corners = { 1, 3, 7, 9 }
+				local freeCorners = {}
+				for _, i in ipairs(corners) do
+					if not board[i] then
+						freeCorners[#freeCorners + 1] = i
+					end
+				end
+				if #freeCorners > 0 then
+					move = freeCorners[math.random(1, #freeCorners)]
+				else
+					local free = {}
+					for i = 1, 9 do
+						if not board[i] then
+							free[#free + 1] = i
+						end
+					end
+					move = free[math.random(1, #free)]
+				end
+			end
+		end
+		if move then
+			board[move] = "O"
+			cells[move].Text = "O"
+			cells[move].TextColor3 = Color3.fromRGB(255, 120, 120)
+		end
+		local w = checkWinner(board)
+		if w then
+			finish(w)
+		else
+			playerTurn = true
+			status.Text = "Your turn!"
+		end
+	end
+
+	local function playerMove(i)
+		if gameOver or not running or not playerTurn or board[i] then
+			return
+		end
+		board[i] = "X"
+		cells[i].Text = "X"
+		cells[i].TextColor3 = Color3.fromRGB(120, 220, 255)
+		local w = checkWinner(board)
+		if w then
+			finish(w)
+			return
+		end
+		playerTurn = false
+		status.Text = "CPU thinking..."
+		task.delay(0.35, function()
+			if running and gameSession == session then
+				aiMove()
+			end
+		end)
+	end
+
+	for i = 1, 9 do
+		local row = math.floor((i - 1) / 3)
+		local col = (i - 1) % 3
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.fromOffset(86, 86)
+		b.Position = UDim2.fromOffset(col * 92, row * 92)
+		b.BackgroundColor3 = Color3.fromRGB(32, 35, 46)
+		b.Text = ""
+		b.TextColor3 = WHITE
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 38
+		b.BorderSizePixel = 0
+		b.AutoButtonColor = false
+		b.ZIndex = 33
+		b.Parent = grid
+		corner(b, 8)
+		local st = Instance.new("UIStroke")
+		st.Color = Color3.fromRGB(70, 75, 90)
+		st.Thickness = 1
+		st.Parent = b
+		cells[i] = b
+		b.MouseButton1Click:Connect(function()
+			playerMove(i)
+		end)
+	end
+
+	setGameCleanup(function()
+		running = false
+	end)
+end
+
+-- ===== Game menu =====
+local function openGameMenu()
+	clearGameContent()
+	gameTitle.Text = "Mini Games"
+	gameBackBtn.Visible = false
+	gameWindow.Visible = true
+
+	local list = Instance.new("Frame")
+	list.Size = UDim2.new(1, -24, 1, -24)
+	list.Position = UDim2.fromOffset(12, 12)
+	list.BackgroundTransparency = 1
+	list.ZIndex = 32
+	list.Parent = gameContent
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 8)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = list
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, 0, 0, 24)
+	title.BackgroundTransparency = 1
+	title.Text = "Choose a game:"
+	title.TextColor3 = Color3.fromRGB(200, 205, 220)
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 13
+	title.LayoutOrder = 0
+	title.ZIndex = 32
+	title.Parent = list
+
+	local games = {
+		{ name = "Snake", desc = "Eat apples and don't hit the walls", start = startSnake },
+		{ name = "Pong", desc = "First to 5 points wins", start = startPong },
+		{ name = "Memory", desc = "Repeat the color sequence", start = startMemory },
+		{ name = "Tic-Tac-Toe", desc = "You are X, beat the CPU", start = startTicTacToe },
+	}
+
+	for i, g in ipairs(games) do
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(1, 0, 0, 42)
+		b.BackgroundColor3 = btnColor()
+		b.Text = g.name .. "  —  " .. g.desc
+		b.TextColor3 = WHITE
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 12
+		b.TextWrapped = true
+		b.BorderSizePixel = 0
+		b.AutoButtonColor = false
+		b.LayoutOrder = i
+		b.ZIndex = 33
+		b.Parent = list
+		corner(b, 8)
+		local st = Instance.new("UIStroke")
+		st.Color = OFF_STROKE
+		st.Thickness = 1
+		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		st.Parent = b
+		b.MouseButton1Click:Connect(function()
+			g.start()
+		end)
+	end
+end
+
+gameBackBtn.MouseButton1Click:Connect(function()
+	openGameMenu()
+end)
+
+gameCloseBtn.MouseButton1Click:Connect(function()
+	clearGameContent()
+	gameWindow.Visible = false
+end)
+
+local playGameBtn = makeButton(playerPage, "Play Game", 3)
+playGameBtn.Name = "PlayGame"
+playGameBtn.MouseButton1Click:Connect(function()
+	openGameMenu()
+end)
+
+-- SETTINGS page
+local settingsPage = makePage(body, 4)
+settingsPage.Visible = false
+
+makeLabel(settingsPage, "GUI color (background)", 1)
+
+local swatchRow = Instance.new("Frame")
+swatchRow.Size = UDim2.new(1, -20, 0, 26)
+swatchRow.BackgroundTransparency = 1
+swatchRow.LayoutOrder = 2
+swatchRow.Parent = settingsPage
+
+local swatchLayout = Instance.new("UIListLayout")
+swatchLayout.FillDirection = Enum.FillDirection.Horizontal
+swatchLayout.Padding = UDim.new(0, 6)
+swatchLayout.Parent = swatchRow
+
+local presets = {
+	Color3.fromRGB(8, 8, 8), -- black (default)
+	Color3.fromRGB(28, 28, 34), -- graphite
+	Color3.fromRGB(10, 40, 100), -- ocean
+	Color3.fromRGB(45, 20, 95), -- violet
+	Color3.fromRGB(100, 20, 40), -- crimson
+	Color3.fromRGB(10, 80, 65), -- emerald
+}
+
+for _, c in ipairs(presets) do
+	local s = Instance.new("TextButton")
+	s.Size = UDim2.fromOffset(26, 26)
+	s.BackgroundColor3 = c
+	s.Text = ""
+	s.BorderSizePixel = 0
+	s.Parent = swatchRow
+	corner(s, 6)
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(120, 120, 130)
+	stroke.Thickness = 1
+	stroke.Parent = s
+	s.MouseButton1Click:Connect(function()
+		applyTheme(c)
+		state.themeColor = c:ToHex()
+		saveSettings()
+	end)
+end
+
+makeLabel(settingsPage, "Custom hex (e.g. #1e1e2e)", 3)
+
+local caixaHex = makeTextBox(settingsPage, "#RRGGBB", "")
+caixaHex.Size = UDim2.new(1, -20, 0, 28)
+caixaHex.LayoutOrder = 4
+
+caixaHex.FocusLost:Connect(function()
+	local txt = caixaHex.Text:gsub("%s+", "")
+	if txt == "" then
+		return
+	end
+	local ok, c = pcall(Color3.fromHex, txt)
+	if ok and c then
+		applyTheme(c)
+		state.themeColor = c:ToHex()
+		saveSettings()
+	else
+		caixaHex.Text = ""
+		caixaHex.PlaceholderText = "Invalid hex"
+	end
+end)
+
+makeToggle(settingsPage, "Transparent Background", 5, function(v)
+	state.transparent = v
+	refreshTransparency()
+end, state.transparent)
+
+local autoExecReady = false
+makeToggle(settingsPage, "Auto Execute On Teleport", 6, function(v)
+	state.autoExecTeleport = v
+	if autoExecReady then
+		setAutoExecTeleport(v)
+	end
+end, state.autoExecTeleport)
+autoExecReady = true
+
+makeToggle(settingsPage, "Hide Game Messages", 7, function(v)
+	state.hideMessages = v
+	refreshMessageConnections()
+end, state.hideMessages)
+
+-- ABOUT page
+local aboutPage = makePage(body, 6)
+aboutPage.Visible = false
+
+local function makeText(parentObj, text, order, size, color, bold)
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -20, 0, 0)
+	l.AutomaticSize = Enum.AutomaticSize.Y
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.TextWrapped = true
+	l.TextColor3 = color or Color3.fromRGB(220, 220, 220)
+	l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+	l.TextSize = size or 12
+	l.TextXAlignment = Enum.TextXAlignment.Center
+	l.LayoutOrder = order
+	l.Parent = parentObj
+	return l
+end
+
+makeText(aboutPage, "SatisHub", 1, 17, WHITE, true)
+makeText(aboutPage, "Discord: satis1x", 2, 14, Color3.fromRGB(210, 210, 220), true)
+
+local copyBtn = makeButton(aboutPage, "Copy Discord", 3)
+copyBtn.MouseButton1Click:Connect(function()
+	local clip = setclipboard or toclipboard or (syn and syn.write_clipboard)
+	local ok = clip and pcall(clip, "satis1x")
+	copyBtn.Text = ok and "Copied!" or "Not supported"
+	task.delay(1.5, function()
+		copyBtn.Text = "Copy Discord"
+	end)
+end)
+
+makeText(aboutPage, "If someone charged you for this script, you got scammed.", 4, 13, ERROR_COLOR, true)
+makeText(aboutPage, autoExecStatus, 5, 11, Color3.fromRGB(170, 175, 190), false)
+
+-- Tab switching
+local function showTab(name)
+	activeTab = name
+	mainPage.Visible = (name == "main")
+	playerPage.Visible = (name == "player")
+	settingsPage.Visible = (name == "settings")
+	aboutPage.Visible = (name == "about")
+	refreshTabs()
+end
+
+tabMain.MouseButton1Click:Connect(function()
+	showTab("main")
+end)
+tabPlayer.MouseButton1Click:Connect(function()
+	showTab("player")
+end)
+tabSettings.MouseButton1Click:Connect(function()
+	showTab("settings")
+end)
+tabAbout.MouseButton1Click:Connect(function()
+	showTab("about")
+end)
+
+-- Key verification
+-- Checks the key typed after the script is executed.
+local function verificar()
+	if normalizeKey(caixaKey.Text) == KEY then
+		msgKey.Text = ""
+		keyPage.Visible = false
+		tabsRow.Visible = true
+		showTab("main")
+		state.savedKey = KEY
+		saveSettings()
+	else
+		msgKey.Text = "Invalid key"
+	end
+end
+
+botaoKey.MouseButton1Click:Connect(verificar)
+caixaKey.FocusLost:Connect(function(enter)
+	if enter then
+		verificar()
+	end
+end)
+
+-- Already verified before (e.g. after a teleport): skip the key screen
+if state.savedKey == KEY then
+	keyPage.Visible = false
+	tabsRow.Visible = true
+	showTab("main")
+end
+
+applyTheme(currentTheme)
+refreshTransparency()
+refreshTabs()
+
+-- Loops
+task.spawn(function()
+	while alive() do
+		if state.autoStart then
+			invoke("vote_start")
+		end
+		task.wait(INTERVALO)
+	end
+end)
+
+-- Cards: random mode works on its own, fixed mode uses the "Card option" box
+task.spawn(function()
+	while alive() do
+		local opt
+		if state.randomCard then
+			opt = tostring(math.random(1, 3))
+		elseif state.autoCard then
+			opt = state.cardOption
+		end
+		if opt then
+			invoke("select_roguelike_option", opt)
+		end
+		task.wait(INTERVALO)
+	end
+end)
+
+task.spawn(function()
+	while alive() do
+		if state.autoSkip then
+			invoke("vote_wave_skip")
+		end
+		task.wait(INTERVALO)
+	end
+end)
+
+-- Replay vote when the game finishes
+task.spawn(function()
+	while alive() do
+		if state.autoReplay then
+			invoke("set_game_finished_vote", "replay")
+		end
+		task.wait(INTERVALO)
+	end
+end)
+
+-- ===== Unit helpers (placement / upgrade) =====
+local function getUnitsFolder()
+	return workspace:FindFirstChild("_UNITS")
+end
+
+-- true = mine, false = someone else's, nil = cannot tell
+local function unitOwnedByMe(unit)
+	local me = Players.LocalPlayer
+	local stats = unit:FindFirstChild("_stats")
+	local owner = stats and stats:FindFirstChild("player")
+	if owner then
+		if owner:IsA("ObjectValue") then
+			return owner.Value == me
+		elseif owner:IsA("StringValue") then
+			return owner.Value == me.Name or owner.Value == tostring(me.UserId)
+		end
+	end
+	for _, key in ipairs({ "Owner", "owner", "Player", "player", "OwnerId", "UserId" }) do
+		local v = unit:GetAttribute(key)
+		if v ~= nil then
+			return v == me or v == me.Name or v == me.UserId or tostring(v) == tostring(me.UserId)
+		end
+	end
+	return nil
+end
+
+local function myUnits()
+	local list = {}
+	local folder = getUnitsFolder()
+	if folder then
+		for _, u in ipairs(folder:GetChildren()) do
+			if unitOwnedByMe(u) ~= false then
+				list[#list + 1] = u
+			end
+		end
+	end
+	return list
+end
+
+-- Auto upgrade: upgrades every unit of yours that is on the map
+local UPGRADE_INTERVALO = 1
+task.spawn(function()
+	while alive() do
+		if state.autoUpgrade then
+			for _, unit in ipairs(myUnits()) do
+				if not (alive() and state.autoUpgrade) then
+					break
+				end
+				invoke("upgrade_unit_ingame", unit)
+				task.wait(0.1)
+			end
+		end
+		task.wait(UPGRADE_INTERVALO)
+	end
+end)
+
+-- ===== Smart random placement =====
+-- Learns what kind of floor the spots you used are on, then picks random spots only on that floor,
+-- away from other units and from spots that failed. When a spot fails it moves on to another one.
+local PLACE_INTERVALO = 0.8
+local MIN_SPACING = 3.5 -- minimum distance (studs) from other units
+local BAD_SPOT_RADIUS = 3 -- area blocked around a spot where placing failed
+local BAD_SPOT_TTL = 120 -- seconds a failed spot stays blocked
+local ATTEMPTS_PER_CYCLE = 4 -- different spots tried per cycle when one fails
+local NO_MONEY_AFTER = 8 -- this many failures in a row = probably no money / unit limit
+
+local badSpots = {} -- confirmed bad spots { pos, t }
+local pendingBad = {} -- failures not confirmed yet (could just be no money)
+local goodSpots = {} -- positions where a unit was placed successfully
+local idFails = {} -- consecutive failures per unit ID
+local failStreak = 0
+local placedCount = 0
+
+local function flatDist(a, b)
+	return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+end
+
+-- Returns a point at the bottom of a unit model (the ground under it).
+-- Using the bounding box instead of the pivot also works for tall units.
+local function unitGroundPosition(unit)
+	local ok, cf, size = pcall(function()
+		return unit:GetBoundingBox()
+	end)
+	if ok and cf and size then
+		return Vector3.new(cf.Position.X, cf.Position.Y - size.Y / 2, cf.Position.Z)
+	end
+	local ok2, pivot = pcall(function()
+		return unit:GetPivot()
+	end)
+	if ok2 and pivot then
+		return pivot.Position
+	end
+	return nil
+end
+
+-- The unit's origin / pivot, which is what spawn_unit expects as CFrame.Position.
+local function unitPivotPosition(unit)
+	local ok, pivot = pcall(function()
+		return unit:GetPivot()
+	end)
+	if ok and pivot then
+		return pivot.Position
+	end
+	return unitGroundPosition(unit)
+end
+
+local function farFrom(list, pos, dist)
+	for _, p in ipairs(list) do
+		if flatDist(p, pos) < dist then
+			return false
+		end
+	end
+	return true
+end
+
+local function isBad(pos)
+	local now = os.clock()
+	for i = #badSpots, 1, -1 do
+		local b = badSpots[i]
+		if now - b.t > BAD_SPOT_TTL then
+			table.remove(badSpots, i)
+		elseif flatDist(b.pos, pos) < BAD_SPOT_RADIUS then
+			return true
+		end
+	end
+	for _, b in ipairs(pendingBad) do
+		if flatDist(b.pos, pos) < BAD_SPOT_RADIUS then
+			return true
+		end
+	end
+	return false
+end
+
+-- If the script has not learned a valid placement area yet, look for likely
+-- placement pads / plots / bases in the map and use them as search centers.
+local autoCenterCache = { time = 0, list = {} }
+
+local function findAutoCenters()
+	local now = os.clock()
+	if now - autoCenterCache.time < 8 then
+		return autoCenterCache.list
+	end
+	autoCenterCache.time = now
+	local list = {}
+	local keywords = { "place", "placement", "pad", "plot", "base", "tower", "unit", "zone", "platform", "spawn" }
+	local function relevant(name)
+		local n = name:lower()
+		for _, k in ipairs(keywords) do
+			if n:find(k, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local function add(pos)
+		for _, p in ipairs(list) do
+			if flatDist(p, pos) < 4 then
+				return
+			end
+		end
+		list[#list + 1] = pos
+	end
+	local function addInstance(inst)
+		if inst:IsA("BasePart") and relevant(inst.Name) then
+			-- Use the top surface of pads / baseplates, not their center.
+			add(inst.Position + Vector3.new(0, inst.Size.Y / 2, 0))
+		elseif inst:IsA("Model") and relevant(inst.Name) then
+			local ok, cf, size = pcall(function()
+				return inst:GetBoundingBox()
+			end)
+			if ok and cf and size then
+				add(Vector3.new(cf.Position.X, cf.Position.Y - size.Y / 2, cf.Position.Z))
+			end
+		end
+	end
+	-- Check the top level first, so a baseplate / plot is found even in a big map.
+	for _, inst in ipairs(workspace:GetChildren()) do
+		addInstance(inst)
+	end
+	local stack = { workspace }
+	local visited = 0
+	while #stack > 0 and visited < 3000 do
+		local inst = table.remove(stack)
+		visited = visited + 1
+		addInstance(inst)
+		for _, child in ipairs(inst:GetChildren()) do
+			if not child:IsA("Terrain") and not child:IsA("Player") then
+				stack[#stack + 1] = child
+			end
+		end
+	end
+	autoCenterCache.list = list
+	return list
+end
+
+-- Finds the local player's own units / plot / base, so auto place does not
+-- try to use another player's plot when the game has per-player plots.
+local playerCenterCache = { time = 0, list = {} }
+
+local function findPlayerCenters()
+	local list = {}
+	local function add(pos)
+		for _, p in ipairs(list) do
+			if flatDist(p, pos) < 4 then
+				return
+			end
+		end
+		list[#list + 1] = pos
+	end
+	local me = Players.LocalPlayer
+	local folder = getUnitsFolder()
+	if folder then
+		for _, u in ipairs(folder:GetChildren()) do
+			if unitOwnedByMe(u) == true then
+				local p = unitPivotPosition(u)
+				if p then
+					add(p)
+				end
+			end
+		end
+	end
+	local char = me.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if root then
+		add(root.Position)
+	end
+
+	local now = os.clock()
+	if now - playerCenterCache.time < 8 then
+		for _, p in ipairs(playerCenterCache.list) do
+			add(p)
+		end
+		return list
+	end
+	playerCenterCache.time = now
+
+	local found = {}
+	local function addFound(pos)
+		for _, p in ipairs(found) do
+			if flatDist(p, pos) < 4 then
+				return
+			end
+		end
+		found[#found + 1] = pos
+	end
+	local charSet = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character then
+			charSet[plr.Character] = true
+		end
+	end
+	local myName = me.Name:lower()
+	local myId = tostring(me.UserId)
+	local function nameHasToken(name, token)
+		if token == "" then
+			return false
+		end
+		local start = 1
+		while true do
+			local s, e = name:find(token, start, true)
+			if not s then
+				return false
+			end
+			local before = s > 1 and name:sub(s - 1, s - 1) or ""
+			local after = e < #name and name:sub(e + 1, e + 1) or ""
+			if (before == "" or not before:match("[%w]")) and (after == "" or not after:match("[%w]")) then
+				return true
+			end
+			start = e + 1
+		end
+	end
+	local queue = {}
+	for _, child in ipairs(workspace:GetChildren()) do
+		queue[#queue + 1] = child
+	end
+	local index = 1
+	local visited = 0
+	while index <= #queue and visited < 1500 do
+		local inst = queue[index]
+		index = index + 1
+		visited = visited + 1
+		if inst ~= char and inst ~= folder and not charSet[inst] and not inst:IsA("Player") and not inst:IsA("Terrain") then
+			local owned = false
+			local name = inst.Name:lower()
+			local relevantName = name:find("plot", 1, true) or name:find("base", 1, true) or name:find("unit", 1, true) or name:find("tower", 1, true) or name:find("place", 1, true) or name:find("spawn", 1, true) or name:find("zone", 1, true)
+			if name == myName or nameHasToken(name, myId) or (relevantName and nameHasToken(name, myName)) then
+				owned = true
+			end
+			if not owned then
+				for _, key in ipairs({ "Owner", "owner", "Player", "player", "OwnerId", "UserId" }) do
+					local v = inst:GetAttribute(key)
+					if v ~= nil and (v == me or v == me.Name or v == me.UserId or tostring(v) == myId) then
+						owned = true
+						break
+					end
+				end
+			end
+			if not owned then
+				for _, child in ipairs(inst:GetChildren()) do
+					if child:IsA("ObjectValue") and child.Value == me then
+						owned = true
+						break
+					end
+				end
+			end
+			if owned then
+				if inst:IsA("BasePart") then
+					addFound(inst.Position + Vector3.new(0, inst.Size.Y / 2, 0))
+				elseif inst:IsA("Model") then
+					local ok, cf, size = pcall(function()
+						return inst:GetBoundingBox()
+					end)
+					if ok and cf and size then
+						addFound(Vector3.new(cf.Position.X, cf.Position.Y - size.Y / 2, cf.Position.Z))
+					end
+				else
+					-- A folder named after the player: keep looking inside it.
+					for _, child in ipairs(inst:GetChildren()) do
+						if not child:IsA("Player") and not child:IsA("Terrain") then
+							queue[#queue + 1] = child
+						end
+					end
+				end
+			else
+				for _, child in ipairs(inst:GetChildren()) do
+					if not child:IsA("Player") and not child:IsA("Terrain") then
+						queue[#queue + 1] = child
+					end
+				end
+			end
+		end
+	end
+	playerCenterCache.list = found
+	for _, p in ipairs(found) do
+		add(p)
+	end
+	return list
+end
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function prepareRay()
+	local ignore = {}
+	local folder = getUnitsFolder()
+	if folder then
+		ignore[#ignore + 1] = folder
+	end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character then
+			ignore[#ignore + 1] = plr.Character
+		end
+	end
+	rayParams.FilterDescendantsInstances = ignore
+end
+
+local function rayDown(pos, up, len)
+	return workspace:Raycast(pos + Vector3.new(0, up, 0), Vector3.new(0, -len, 0), rayParams)
+end
+
+-- Learns what kind of floor the valid spots (the ones you used + the ones that worked) are on
+local function buildGroundFilter()
+	local f = { parts = {}, parents = {}, names = {}, mats = {} }
+	local any = false
+	local function learnFrom(p)
+		local hit = rayDown(p, 4, 12)
+		if hit and hit.Instance then
+			any = true
+			local inst = hit.Instance
+			if inst:IsA("Terrain") then
+				f.mats[hit.Material] = true
+			else
+				f.parts[inst] = true
+				f.names[inst.Name] = true
+				if inst.Parent and inst.Parent ~= workspace then
+					f.parents[inst.Parent] = true
+				end
+			end
+		end
+	end
+	for _, p in ipairs(learned.positions) do
+		learnFrom(p)
+	end
+	for _, p in ipairs(goodSpots) do
+		learnFrom(p)
+	end
+	-- Before the script has a learned spot, learn from the player's own area
+	-- and from units already on the map (they are standing on valid ground).
+	if #learned.positions == 0 and #goodSpots == 0 then
+		local okPC, pcList = pcall(findPlayerCenters)
+		if okPC and type(pcList) == "table" then
+			for _, p in ipairs(pcList) do
+				learnFrom(p)
+			end
+		end
+		local folder = getUnitsFolder()
+		if folder then
+			local n = 0
+			for _, u in ipairs(folder:GetChildren()) do
+				n = n + 1
+				if n > 30 then
+					break
+				end
+				local p = unitGroundPosition(u)
+				if p then
+					learnFrom(p)
+				end
+			end
+		end
+	end
+	return any and f or nil
+end
+
+local function groundOk(hit, filter)
+	if not hit or not hit.Instance then
+		return false
+	end
+	if hit.Normal.Y < 0.85 then -- too steep
+		return false
+	end
+	if not filter then
+		return true
+	end
+	local inst = hit.Instance
+	if inst:IsA("Terrain") then
+		return filter.mats[hit.Material] == true
+	end
+	return filter.parts[inst] == true or (filter.parents[inst.Parent] == true and filter.names[inst.Name] == true)
+end
+
+local function pickSpot()
+	local playerCenters = {}
+	local otherCenters = {}
+	local function addTo(list, p)
+		for _, c in ipairs(list) do
+			if flatDist(c, p) < 2 then
+				return
+			end
+		end
+		list[#list + 1] = p
+	end
+	for _, p in ipairs(learned.positions) do
+		addTo(playerCenters, p)
+	end
+	for _, p in ipairs(goodSpots) do
+		addTo(playerCenters, p)
+	end
+	-- Learned spots are always preferred. Before the script learns one, use the
+	-- local player's own units / plot / character position first.
+	if #learned.positions == 0 and #goodSpots == 0 then
+		local okPC, pcList = pcall(findPlayerCenters)
+		if okPC and type(pcList) == "table" then
+			for _, p in ipairs(pcList) do
+				addTo(playerCenters, p)
+			end
+		end
+	end
+	local folder = getUnitsFolder()
+	-- Other players' units / generic pads are only a fallback. If the player's
+	-- own area keeps failing, widen the search to these too.
+	local useFallback = #playerCenters == 0 or (#learned.positions == 0 and #goodSpots == 0 and failStreak >= 4)
+	if useFallback then
+		if folder then
+			local n = 0
+			for _, u in ipairs(folder:GetChildren()) do
+				n = n + 1
+				if n > 30 then
+					break
+				end
+				local p = unitPivotPosition(u)
+				if p then
+					addTo(otherCenters, p)
+				end
+			end
+		end
+		local okAC, acList = pcall(findAutoCenters)
+		if okAC and type(acList) == "table" then
+			for _, p in ipairs(acList) do
+				addTo(otherCenters, p)
+			end
+		end
+	end
+	local centers = playerCenters
+	if useFallback then
+		centers = {}
+		for _, p in ipairs(playerCenters) do
+			addTo(centers, p)
+		end
+		for _, p in ipairs(otherCenters) do
+			addTo(centers, p)
+		end
+	end
+	if #centers == 0 then
+		return nil
+	end
+
+	prepareRay()
+	local filter = buildGroundFilter()
+	-- every failure in a row widens the search a bit, so it stops hitting the same area
+	local radius = (tonumber(state.placeRadius) or 15) * (1 + math.min(failStreak, 12) * 0.25)
+	local char = Players.LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local rootPos = root and root.Position
+
+	local occupied = {}
+	if folder then
+		for _, u in ipairs(folder:GetChildren()) do
+			local p = unitGroundPosition(u)
+			if p then
+				occupied[#occupied + 1] = p
+			end
+		end
+	end
+
+	for attempt = 1, 45 do
+		-- first 30 tries: only floor like the one you placed on; last 15: any flat floor
+		local useFilter = (attempt <= 30) and filter or nil
+		local center = centers[math.random(1, #centers)]
+		local angle = math.random() * math.pi * 2
+		local dist = math.sqrt(math.random()) * radius
+		local flat = Vector3.new(center.X + math.cos(angle) * dist, center.Y, center.Z + math.sin(angle) * dist)
+
+		local hit = rayDown(flat, 25, 80)
+		if hit and groundOk(hit, useFilter) then
+			-- keep the same height convention the game used for the spot we learned from
+			local cHit = rayDown(center, 20, 60)
+			local centerGroundY = cHit and cHit.Position.Y or center.Y
+			local offset = cHit and (center.Y - cHit.Position.Y) or 0
+			-- The character root is not a unit origin; place at ground level there.
+			if rootPos and flatDist(center, rootPos) < 0.01 and math.abs(center.Y - rootPos.Y) < 0.01 then
+				offset = 0
+			end
+			if math.abs(hit.Position.Y - centerGroundY) <= 8 then
+				local pos = Vector3.new(flat.X, hit.Position.Y + offset, flat.Z)
+				if farFrom(occupied, pos, MIN_SPACING) and not isBad(pos) then
+					return pos
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function pickId(ids)
+	local usable = {}
+	local manualUsable = {}
+	local confirmedUsable = {}
+	local likelyUsable = {}
+	for _, id in ipairs(ids) do
+		if (idFails[id] or 0) < 6 then
+			usable[#usable + 1] = id
+			if learned.manual[id] then
+				manualUsable[#manualUsable + 1] = id
+			elseif learned.confirmed[id] then
+				confirmedUsable[#confirmedUsable + 1] = id
+			elseif learned.likely[id] then
+				likelyUsable[#likelyUsable + 1] = id
+			end
+		end
+	end
+	if #usable == 0 then
+		idFails = {}
+		return ids[math.random(1, #ids)]
+	end
+	local pool = manualUsable
+	if #pool == 0 then
+		pool = confirmedUsable
+	end
+	if #pool == 0 then
+		pool = likelyUsable
+	end
+	if #pool == 0 then
+		pool = usable
+	end
+	return pool[math.random(1, #pool)]
+end
+
+-- Places one unit and checks if it really appeared (your unit count goes up)
+local function tryPlace(id, pos)
+	local before = #myUnits()
+	env.SatisHubAutoPlacing = true
+	local ok, res = invokeRet("spawn_unit", id, CFrame.new(pos))
+	env.SatisHubAutoPlacing = nil
+	if not ok or res == false then
+		return false
+	end
+	if getUnitsFolder() then
+		for _ = 1, 10 do
+			task.wait(0.12)
+			if #myUnits() > before then
+				addUnitId(id, true, true)
+				return true
+			end
+		end
+		return false
+	end
+	addUnitId(id, true, true)
+	return true
+end
+
+local function collectUnitIds()
+	local list = {}
+	local seen = {}
+	local function add(id)
+		if type(id) == "string" and not seen[id] then
+			seen[id] = true
+			list[#list + 1] = id
+		end
+	end
+	for id in pairs(learned.ids) do
+		add(id)
+	end
+	for token in tostring(state.unitIds):gmatch("[^,;%s]+") do
+		local id = token
+		if id:sub(1, 1) ~= "{" then
+			id = "{" .. id .. "}"
+		end
+		add(id)
+		-- IDs typed by the user are a strong hint, so prefer them first.
+		learned.manual[id] = true
+		learned.likely[id] = true
+	end
+	return list
+end
+
+task.spawn(function()
+	local wasOn = false
+	while alive() do
+		local ids = collectUnitIds()
+		if state.randomPlace and os.clock() - lastScan > 15 then
+			-- Scan while we still have no confirmed unit ID, or while we have no IDs at all.
+			-- This catches the inventory once it loads / after the shop is opened.
+			if #ids == 0 or next(learned.confirmed) == nil then
+				task.spawn(scanUnitIds, false)
+			end
+		end
+		if #ids == 0 then
+			placeStatus.Text = "No IDs yet - open the shop or press Scan Units"
+		else
+			placeStatus.Text = ("IDs: %d | Spots: %d | Placed: %d"):format(#ids, #learned.positions + #goodSpots, placedCount)
+		end
+
+		-- fresh start every time the option is turned on
+		if state.randomPlace and not wasOn then
+			badSpots = {}
+			pendingBad = {}
+			idFails = {}
+			failStreak = 0
+		end
+
+linha 3254
+		wasOn = state.randomPlace
+
+		if state.randomPlace and #ids > 0 then
+			for _ = 1, ATTEMPTS_PER_CYCLE do
+				if not (alive() and state.randomPlace) then
+					break
+				end
+				local pos = pickSpot()
+				if not pos then
+					failStreak = failStreak + 1
+					break
+				end
+				local id = pickId(ids)
+				if tryPlace(id, pos) then
+					failStreak = 0
+					idFails[id] = 0
+					placedCount = placedCount + 1
+					goodSpots[#goodSpots + 1] = pos
+					if #goodSpots > 30 then
+						table.remove(goodSpots, 1)
+					end
+					-- it worked, so the spots that failed just before really were bad
+					for _, b in ipairs(pendingBad) do
+						badSpots[#badSpots + 1] = b
+					end
+					pendingBad = {}
+					if #badSpots > 300 then
+						table.remove(badSpots, 1)
+					end
+					break
+				else
+					-- this spot did not work: move on to another one right away
+					failStreak = failStreak + 1
+					idFails[id] = (idFails[id] or 0) + 1
+					pendingBad[#pendingBad + 1] = { pos = pos, t = os.clock() }
+					if failStreak >= NO_MONEY_AFTER then
+						-- many fails in a row: probably no money / unit limit, not the spots
+						pendingBad = {}
+						idFails = {}
+						break
+					end
+				end
+			end
+		end
+		-- when it keeps failing (probably no money) slow down
+		task.wait(PLACE_INTERVALO * ((failStreak >= NO_MONEY_AFTER) and 3 or 1))
+	end
+end)
+
+-- Auto join event (matchmaking)
+task.spawn(function()
+	while alive() do
+		if state.autoJoinEvent then
+			invoke("request_matchmaking", "summer2_event")
+		end
+		task.wait(JOIN_INTERVALO)
+	end
+end)
+
+-- LOADING screen (shown after the notice / when the script is executed)
+task.spawn(function()
+	local card = Instance.new("Frame")
+	card.Size = UDim2.fromOffset(300, 0)
+	card.AutomaticSize = Enum.AutomaticSize.Y
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.fromScale(0.5, 0.5)
+	card.BackgroundColor3 = currentTheme
+	card.BorderSizePixel = 0
+	card.Parent = gui
+	corner(card, 14)
+	addRgbStroke(card, 3)
+
+	local cardLayout = Instance.new("UIListLayout")
+	cardLayout.Padding = UDim.new(0, 8)
+	cardLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	cardLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	cardLayout.Parent = card
+
+	local cardPad = Instance.new("UIPadding")
+	cardPad.PaddingTop = UDim.new(0, 18)
+	cardPad.PaddingBottom = UDim.new(0, 18)
+	cardPad.Parent = card
+
+	if iconAsset then
+		local logo = Instance.new("ImageLabel")
+		logo.Size = UDim2.fromOffset(64, 64)
+		logo.BackgroundTransparency = 1
+		logo.Image = iconAsset
+		logo.ScaleType = Enum.ScaleType.Crop
+		logo.LayoutOrder = 1
+		logo.Parent = card
+		corner(logo, 14)
+	end
+
+	local function line(text, order, size, color, font)
+		local l = Instance.new("TextLabel")
+		l.Size = UDim2.new(1, -30, 0, size + 6)
+		l.BackgroundTransparency = 1
+		l.Text = text
+		l.TextColor3 = color
+		l.Font = font
+		l.TextSize = size
+		l.LayoutOrder = order
+		l.Parent = card
+		return l
+	end
+
+	line("SatisHub", 2, 20, WHITE, Enum.Font.GothamBold)
+	line("Thank you for using my script!", 3, 13, Color3.fromRGB(200, 205, 220), Enum.Font.Gotham)
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(1, -50, 0, 8)
+	track.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
+	track.BorderSizePixel = 0
+	track.LayoutOrder = 4
+	track.Parent = card
+	corner(track, 4)
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.fromScale(0, 1)
+	fill.BackgroundColor3 = Color3.fromRGB(105, 170, 150)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+
+	local fillGrad = Instance.new("UIGradient")
+	fillGrad.Color = RAINBOW
+	fillGrad.Parent = fill
+	fillGrad.Enabled = false
+	corner(fill, 4)
+
+	local status = line("Loading...", 5, 11, Color3.fromRGB(150, 155, 170), Enum.Font.Gotham)
+
+	local steps = {
+		{ 0.35, "Loading modules..." },
+		{ 0.7, "Preparing menu..." },
+		{ 1, "Ready!" },
+	}
+	for _, st in ipairs(steps) do
+		status.Text = st[2]
+		TweenService:Create(
+			fill,
+			TweenInfo.new(0.8, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+			{ Size = UDim2.fromScale(st[1], 1) }
+		):Play()
+		task.wait(0.9)
+	end
+
+	card:Destroy()
+	frame.Visible = true
+end)
